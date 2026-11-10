@@ -30,6 +30,7 @@
     <string name="now_playing">Now playing</string>
     <string name="open_player">Open full player</string>
     <string name="split_screen">Show map and audio</string>
+    <string name="split_view_handle">Swipe left for Now playing or right for the map</string>
     <string name="fullscreen_map">Show fullscreen map</string>
     <string name="fullscreen_view">Return to full view</string>
     <string name="choose_audio_app">Choose audio app</string>
@@ -177,6 +178,11 @@
     <string name="artwork_background">Album artwork backgrounds</string>
     <string name="artwork_background_detail">Bring album art into the car player’s background.</string>
     <string name="connection_and_audio">Connection &amp; audio</string>
+    <string name="auto_play">Resume audio on connection</string>
+    <string name="auto_play_detail">Ask Android to resume your last audio app when the car is ready.</string>
+    <string name="arrival_time">Arrival %1$s</string>
+    <string name="start_route">Start route</string>
+    <string name="information">Information</string>
     <string name="wireless_auto_connect">Wireless auto-connect</string>
     <string name="auto_connect_needs_car">Connect wirelessly once to choose a car for automatic connection.</string>
     <string name="auto_connect_detail">Connect to your last wireless car when Android detects it nearby.</string>

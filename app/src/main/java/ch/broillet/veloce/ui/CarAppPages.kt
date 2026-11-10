@@ -50,7 +50,7 @@ internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () ->
                                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                                     val app = apps.getOrNull(index)
                                     if (app != null) AppPageItem(app.label, { open(app) }, iconSize, labelLines) {
-                                        PackageIcon(app.component.packageName, Modifier.fillMaxSize(), unmasked = true)
+                                        PackageIcon(app.component.packageName, Modifier.fillMaxSize())
                                     }
                                     else if (index == apps.size) AppPageItem(stringResource(R.string.return_to_car), exit, iconSize, labelLines) {
                                         CarGlyph(CarSymbol.Car, Modifier.size(iconSize * .5f).align(Alignment.Center),
@@ -88,7 +88,7 @@ private fun AppPageItem(label: String, open: () -> Unit, iconSize: Dp, labelLine
     Column(Modifier.fillMaxSize().onFocusChanged { focused = it.hasFocus }
         .clickable(interactions, indication = null, role = Role.Button, onClick = open),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
-        GlassSurface(Modifier.size(iconSize), CircleShape, selected = focused, interactionSource = interactions,
+        GlassSurface(Modifier.size(iconSize), CarAppIconShape, selected = focused, interactionSource = interactions,
             containerColor = MaterialTheme.colorScheme.primaryContainer, content = icon)
         Text(label, maxLines = labelLines, minLines = labelLines, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)

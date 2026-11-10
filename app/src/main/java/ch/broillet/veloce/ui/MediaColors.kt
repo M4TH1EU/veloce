@@ -16,25 +16,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private data class ArtworkColors(val accent: Color, val scrim: Float)
+private data class AlbumScene(val bitmap: Bitmap?, val accent: Color, val scrim: Float)
+private val LocalAlbumScene = staticCompositionLocalOf<AlbumScene?> { null }
 internal val LocalAlbumScrim = staticCompositionLocalOf { .5f }
 
 @Composable
-internal fun AlbumSceneTheme(bitmap: Bitmap?, dense: Boolean, content: @Composable () -> Unit) {
+private fun rememberAlbumScene(bitmap: Bitmap?): AlbumScene {
+    LocalAlbumScene.current?.takeIf { it.bitmap === bitmap }?.let { return it }
     val fallback = MaterialTheme.colorScheme.primary
-    val default = ArtworkColors(fallback, .5f)
-    val extracted by produceState(default, bitmap, fallback) {
-        value = if (bitmap == null) default else withContext(Dispatchers.Default) {
-            runCatching {
-                artworkColors(bitmap) ?: default
-            }.getOrDefault(default)
+    val extracted by produceState<ArtworkColors?>(null, bitmap) {
+        value = if (bitmap == null) null else withContext(Dispatchers.Default) {
+            runCatching { artworkColors(bitmap) }.getOrNull()
         }
     }
-    val accent by animateColorAsState(extracted.accent, tween(450), label = "Album scene")
-    val scrim by animateFloatAsState(extracted.scrim, tween(450), label = "Artwork contrast")
+    val accent by animateColorAsState(extracted?.accent ?: fallback, tween(450), label = "Album scene")
+    val scrim by animateFloatAsState(extracted?.scrim ?: .5f, tween(450), label = "Artwork contrast")
+    return AlbumScene(bitmap, accent, scrim)
+}
+
+@Composable
+internal fun AlbumSceneTheme(bitmap: Bitmap?, dense: Boolean, applyArtwork: Boolean = true, content: @Composable () -> Unit) {
+    val album = rememberAlbumScene(bitmap)
     val colors = MaterialTheme.colorScheme
-    val scene = if (bitmap == null) colors else albumColors(colors, accent)
+    val scene = if (bitmap == null || !applyArtwork) colors else albumColors(colors, album.accent)
     MaterialTheme(colorScheme = scene) {
-        CompositionLocalProvider(LocalGlassOpacity provides if (dense) .92f else .66f, LocalAlbumScrim provides scrim,
+        CompositionLocalProvider(LocalAlbumScene provides album,
+            LocalGlassOpacity provides if (dense) .92f else .66f, LocalAlbumScrim provides album.scrim,
             LocalContentColor provides scene.onSurface, content = content)
     }
 }

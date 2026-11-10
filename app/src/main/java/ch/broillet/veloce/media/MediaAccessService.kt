@@ -17,7 +17,7 @@ class MediaAccessService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap) {
         val ranking = Ranking()
         val alert = rankingMap.getRanking(sbn.key, ranking) && ranking.importance >= NotificationManager.IMPORTANCE_DEFAULT &&
-            ranking.matchesInterruptionFilter() && ranking.suppressedVisualEffects and NotificationManager.Policy.SUPPRESSED_EFFECT_PEEK == 0
+            ranking.matchesInterruptionFilter()
         app.notifications.posted(sbn, alert)
     }
 

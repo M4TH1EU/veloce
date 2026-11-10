@@ -42,6 +42,7 @@ class CarAppHost(
     private val onNavigationStarted: () -> Unit = {},
 ) : Closeable {
     private val context = displayContext.applicationContext
+    internal val imageContext by lazy { carImageContext(displayContext, app.component.packageName) }
     private val configuration = Configuration(displayContext.resources.configuration).apply {
         uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
     }

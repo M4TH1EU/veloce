@@ -18,6 +18,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ch.broillet.veloce.R
@@ -39,7 +41,7 @@ internal fun MapOverviewContent(template: NavigationTemplate?, host: CarAppHost,
     val showFooter = travel != null || host.navigating
     val showHeader = host.notice != null || template?.navigationInfo != null
     var headerHeight by remember { mutableStateOf(0.dp) }
-    var footerHeight by remember { mutableStateOf(68.dp) }
+    var footerHeight by remember { mutableStateOf(56.dp) }
     val area = PaddingValues(
         start = insets.calculateStartPadding(direction),
         top = insets.calculateTopPadding() + if (showHeader) headerHeight + 12.dp else 0.dp,
@@ -95,23 +97,31 @@ private fun CompactDirections(template: NavigationTemplate, host: CarAppHost) {
 
 @Composable
 private fun MapTripSummary(estimate: TravelEstimate?, navigating: Boolean, stop: () -> Unit, modifier: Modifier) {
+    val arrival = arrivalTime(estimate)
+    val arrivalDescription = arrival?.let { stringResource(R.string.arrival_time, it) }.orEmpty()
+    val remaining = estimate?.remainingTimeSeconds?.takeIf { it >= 0 }?.let { stringResource(R.string.remaining_minutes, (it + 59) / 60) }
+    GlassSurface(modifier, RoundedCornerShape(20.dp), opacity = .8f) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(listOfNotNull(remaining, estimate?.remainingDistance.distance().takeIf { it.isNotBlank() }).joinToString(" · ")
+                .ifBlank { stringResource(R.string.navigation) }, Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (arrival != null) Text(arrival, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                modifier = Modifier.semantics { contentDescription = arrivalDescription })
+            if (navigating) GlassIconButton(CarSymbol.Close, stringResource(R.string.stop_navigation), stop, size = 48.dp, iconSize = 24.dp, opacity = 0f)
+        }
+    }
+}
+
+@Composable
+internal fun arrivalTime(estimate: TravelEstimate?): String? {
     val context = LocalContext.current
     val is24Hour = LocalAppSettings.current.clockFormat.is24Hour(context)
     val locale = LocalConfiguration.current.locales[0]
-    val arrival = estimate?.arrivalTimeAtDestination?.let {
+    return estimate?.arrivalTimeAtDestination?.let {
         SimpleDateFormat(if (is24Hour) "HH:mm" else "h:mm a", locale).apply {
             timeZone = SimpleTimeZone(it.zoneOffsetSeconds * 1_000, it.zoneShortName.orEmpty())
         }.format(Date(it.timeSinceEpochMillis))
-    }
-    val remaining = estimate?.remainingTimeSeconds?.takeIf { it >= 0 }?.let { stringResource(R.string.remaining_minutes, (it + 59) / 60) }
-    val summary = listOfNotNull(remaining, estimate?.remainingDistance.distance().takeIf { it.isNotBlank() }, arrival).joinToString(" · ")
-    GlassSurface(modifier, RoundedCornerShape(20.dp), opacity = .96f) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(summary.ifBlank { stringResource(R.string.navigation) }, Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (navigating) GlassIconButton(CarSymbol.Close, stringResource(R.string.stop_navigation), stop, size = 60.dp, iconSize = 28.dp, opacity = 0f)
-        }
     }
 }

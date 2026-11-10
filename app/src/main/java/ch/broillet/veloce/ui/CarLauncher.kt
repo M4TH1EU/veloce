@@ -2,6 +2,8 @@ package ch.broillet.veloce.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -21,10 +23,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.core.graphics.createBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.broillet.veloce.R
 import ch.broillet.veloce.VeloceApplication
@@ -38,6 +44,8 @@ import ch.broillet.veloce.hosting.HostedToolbarActions
 import ch.broillet.veloce.hosting.MapScene
 import ch.broillet.veloce.hosting.MapSurface
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.LayerDrawable
 import android.net.Uri
@@ -177,30 +185,53 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     val lyricsVisible = playerVisible && navigation.lyrics
     var appPageCount by remember { mutableIntStateOf(1) }
     val appPager = rememberPagerState { appPageCount }
-    AlbumSceneTheme(album.takeUnless { mapBackdrop }, denseChrome) {
+    AlbumSceneTheme(album, denseChrome, applyArtwork = !mapBackdrop) { CarGlassScene { glass ->
         Box(Modifier.fillMaxSize().cabinBackground()) {
-            if (!mapBackdrop && LocalAppSettings.current.artworkBackground && album != null) {
-                AlbumBackdrop(album, Modifier.fillMaxSize(), radius = if (playerVisible) 48.dp else 80.dp, subdued = !playerVisible)
-            }
             BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = horizontal, vertical = vertical)) {
                 val splitVisible = canSplit && navigation.dashboard && mapVisible
                 val mediaWidth = ((maxWidth - 112.dp) * .32f).coerceIn(264.dp, 340.dp)
+                val expandMap: () -> Unit = { workspace.open(checkNotNull(selectedHost).app); workspace.setSplitLayout(false) }
+                var drag by remember(splitVisible) { mutableFloatStateOf(0f) }
+                val dragLimit = with(density) { 96.dp.toPx() }
+                val threshold = with(density) { 64.dp.toPx() }
+                val motion by animateFloatAsState(drag, spring(1f, 850f), label = "Split expansion")
+                val swipe = Modifier.splitViewSwipe(splitVisible, { drag = (drag + it).coerceIn(-dragLimit, dragLimit) }) { released ->
+                    val distance = drag
+                    drag = 0f
+                    if (released && distance >= threshold) expandMap()
+                    else if (released && distance <= -threshold) openPlayer()
+                }
+                val mapWidthPx = with(density) { (maxWidth - mediaWidth - 104.dp).toPx() }
+                val mediaWidthPx = with(density) { mediaWidth.toPx() }
                 val showPill = !playerVisible && currentTrack != null && !splitVisible
-                val mapFrame = if (splitVisible) Modifier.fillMaxSize()
-                    .padding(start = 88.dp, top = 8.dp, end = mediaWidth + 16.dp, bottom = 8.dp)
-                    .clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surface)
-                    else Modifier.fillMaxSize().clipToBounds()
-                Box(mapFrame) {
-                    if (mapBackdrop) key(selectedHost) {
-                        MapSurface(selectedHost, Modifier.fillMaxSize(), mapScene.visibleInsets, mapScene.stableInsets,
-                            onPanStart = { mapScene.panStart() }, onPanEnd = { mapScene.panEnd() }, blurred = !mapVisible,
-                            interactive = mapVisible && !splitVisible)
-                        if (!mapVisible) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .42f)))
+                val mapBounds = if (splitVisible) Modifier.fillMaxSize()
+                    .padding(start = 88.dp, top = 8.dp, end = mediaWidth + 16.dp, bottom = 8.dp) else Modifier.fillMaxSize()
+                val mapFrame = if (splitVisible) Modifier.graphicsLayer {
+                        transformOrigin = TransformOrigin(0f, .5f)
+                        scaleX = 1f + motion.coerceAtLeast(0f) / mapWidthPx
+                        translationX = motion.coerceAtMost(0f) * .18f
+                        alpha = 1f + motion.coerceAtMost(0f) / dragLimit * .35f
                     }
+                    .clip(CarPanelShape)
+                    else Modifier.clipToBounds()
+                Box(Modifier.fillMaxSize().glassSource(glass).cabinBackground()) {
+                    if (!mapBackdrop && LocalAppSettings.current.artworkBackground && album != null) {
+                        AlbumBackdrop(album, Modifier.fillMaxSize(), radius = if (playerVisible) 48.dp else 80.dp, subdued = !playerVisible)
+                    }
+                    Box(mapBounds.then(mapFrame)) {
+                        if (mapBackdrop) key(selectedHost) {
+                            MapSurface(selectedHost, Modifier.fillMaxSize(), mapScene.visibleInsets, mapScene.stableInsets,
+                                onPanStart = { mapScene.panStart() }, onPanEnd = { mapScene.panEnd() }, blurred = !mapVisible,
+                                interactive = mapVisible && !splitVisible)
+                            if (!mapVisible) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .42f)))
+                        }
+                    }
+                }
+                Box(mapBounds.then(swipe).then(mapFrame)) {
                     if (splitVisible) {
                         val label = stringResource(R.string.fullscreen_map)
                         Box(Modifier.matchParentSize().semantics { contentDescription = label }
-                            .clickable(role = Role.Button, onClickLabel = label) { workspace.open(selectedHost.app); workspace.setSplitLayout(false) })
+                            .clickable(role = Role.Button, onClickLabel = label, onClick = expandMap))
                     }
                     if (mapVisible) key(selectedHost) {
                         CarAppContent(selectedHost, navigation::home, Modifier.fillMaxSize(),
@@ -210,7 +241,27 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                     }
                 }
                 if (splitVisible) CompactMediaPlayer(currentTrack, if (currentTrack != null) openPlayer else openAudio, openAudio, miniControl,
-                    Modifier.align(Alignment.CenterEnd).padding(end = 8.dp, top = 8.dp, bottom = 8.dp).width(mediaWidth).fillMaxHeight())
+                    Modifier.align(Alignment.CenterEnd).padding(end = 8.dp, top = 8.dp, bottom = 8.dp).width(mediaWidth).fillMaxHeight()
+                        .then(swipe).graphicsLayer {
+                            transformOrigin = TransformOrigin(1f, .5f)
+                            scaleX = 1f - motion.coerceAtMost(0f) / mediaWidthPx
+                            translationX = motion.coerceAtLeast(0f) * .18f
+                            alpha = 1f - motion.coerceAtLeast(0f) / dragLimit * .35f
+                        }, artwork = album)
+                if (splitVisible) {
+                    val label = stringResource(R.string.split_view_handle)
+                    val mapLabel = stringResource(R.string.fullscreen_map)
+                    val playerLabel = stringResource(R.string.open_player)
+                    Box(Modifier.align(Alignment.CenterEnd).padding(end = mediaWidth).width(24.dp).fillMaxHeight().then(swipe)
+                        .semantics {
+                            contentDescription = label
+                            customActions = listOf(CustomAccessibilityAction(mapLabel) { expandMap(); true },
+                                CustomAccessibilityAction(playerLabel) { openPlayer(); true })
+                        }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.width(4.dp).height(56.dp).graphicsLayer { translationX = motion }
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .35f), CircleShape))
+                    }
+                }
                 val pageEntrance = Modifier.carEntrance(listOf(navigation.notificationsOpen, navigation.player, selected?.component))
                 Column(Modifier.fillMaxSize().padding(start = 96.dp, top = 12.dp, end = 16.dp, bottom = 8.dp)
                     .then(if (mapVisible) Modifier else pageEntrance), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -281,12 +332,12 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                         Modifier.align(Alignment.CenterHorizontally), if (denseChrome) .9f else .72f)
                 }
                 CarSidebar(navigation, notices.size, openMap, openAudio, denseChrome, Modifier
-                    .align(Alignment.CenterStart).padding(vertical = 8.dp).width(76.dp).fillMaxHeight(), splitVisible,
+                    .align(Alignment.CenterStart).padding(start = 8.dp, top = 8.dp, bottom = 8.dp).width(72.dp).fillMaxHeight(), splitVisible,
                     if (canSplit && maps.isNotEmpty()) toggleDashboard else null,
                     mapSource?.component?.packageName, audioSource?.component?.packageName)
                 if (navigation.projected && !navigation.notificationsOpen && LocalAppSettings.current.notificationBanners) {
                     CarNotificationBanner(notifications, { navigation.notificationsOpen = true },
-                        Modifier.align(Alignment.TopCenter).padding(start = if (lyricsVisible) 24.dp else 108.dp, end = 24.dp, top = 16.dp))
+                        Modifier.align(Alignment.TopCenter).padding(start = 108.dp, end = 24.dp, top = 16.dp))
                 }
             }
         }
@@ -316,14 +367,14 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                 }
             }
         }
-    }
+    } }
 }
 
 @Composable
 private fun CarSidebar(navigation: CarNavigation, count: Int, openMap: () -> Unit, openAudio: () -> Unit, dense: Boolean, modifier: Modifier,
     split: Boolean, toggleSplit: (() -> Unit)?, mapPackage: String?, audioPackage: String?) {
-    GlassSurface(modifier, RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp),
-        opacity = if (dense) .88f else .72f, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+    GlassSurface(modifier, CarPanelShape,
+        opacity = if (dense) .64f else .54f, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val compact = maxHeight < 420.dp
             val buttonSize = if (compact) 48.dp else 56.dp
@@ -332,8 +383,6 @@ private fun CarSidebar(navigation: CarNavigation, count: Int, openMap: () -> Uni
                 CarSidebarStatus(compact)
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(spacing)) {
-                        CarRailButton(CarSymbol.Home, stringResource(R.string.home), navigation::home,
-                            selected = navigation.selected == null && !navigation.player && !navigation.notificationsOpen && !navigation.dashboard, size = buttonSize)
                         CarRailButton(CarSymbol.Navigation, stringResource(R.string.navigation), openMap,
                             selected = (navigation.dashboard || navigation.selected?.kind == AppKind.MAP && !navigation.player) && !navigation.notificationsOpen,
                             size = buttonSize, packageName = mapPackage)
@@ -351,6 +400,8 @@ private fun CarSidebar(navigation: CarNavigation, count: Int, openMap: () -> Uni
                     }
                     if (toggleSplit != null) CarRailButton(if (split) CarSymbol.Fullscreen else CarSymbol.SplitScreen,
                         stringResource(if (split) R.string.fullscreen_view else R.string.split_screen), toggleSplit, selected = split, size = buttonSize)
+                    CarRailButton(CarSymbol.Home, stringResource(R.string.home), navigation::home,
+                        selected = navigation.selected == null && !navigation.player && !navigation.notificationsOpen && !navigation.dashboard, size = buttonSize)
                 }
             }
         }
@@ -359,15 +410,11 @@ private fun CarSidebar(navigation: CarNavigation, count: Int, openMap: () -> Uni
 
 @Composable
 private fun CarRailButton(symbol: CarSymbol, label: String, click: () -> Unit, selected: Boolean, size: Dp, packageName: String? = null) {
-    NavigationRailItem(selected = selected, onClick = click,
-        modifier = Modifier.size(size).semantics { contentDescription = label },
-        icon = {
-            if (packageName != null) PackageIcon(packageName, Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)), unmasked = true)
-            else CarGlyph(symbol, Modifier.size(28.dp), LocalContentColor.current)
-        },
-        colors = NavigationRailItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant))
+    GlassSurface(Modifier.size(size).semantics { contentDescription = label; this.selected = selected },
+        CarAppIconShape, selected = selected, onClick = click, opacity = 0f) {
+        if (packageName != null) PackageIcon(packageName, Modifier.size(size - 8.dp).align(Alignment.Center))
+        else CarGlyph(symbol, Modifier.size(28.dp).align(Alignment.Center), LocalContentColor.current)
+    }
 }
 
 @Composable
@@ -411,20 +458,27 @@ private fun MiniPlayer(track: NowPlaying, open: () -> Unit, control: (Long) -> B
 }
 
 @Composable
-internal fun PackageIcon(packageName: String, modifier: Modifier = Modifier, unmasked: Boolean = false) {
+internal fun PackageIcon(packageName: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val icon by produceState<android.graphics.Bitmap?>(null, packageName, unmasked) {
+    val icon by produceState<android.graphics.Bitmap?>(null, packageName) {
         value = withContext(Dispatchers.IO) {
             try {
                 val drawable = context.packageManager.getApplicationIcon(packageName)
-                val image = if (unmasked && drawable is AdaptiveIconDrawable) LayerDrawable(arrayOf(drawable.background, drawable.foreground)) else drawable
-                image.toBitmap(if (unmasked) 192 else 128, if (unmasked) 192 else 128)
+                if (drawable is AdaptiveIconDrawable) {
+                    val bitmap = createBitmap(192, 192)
+                    val inset = (192 * AdaptiveIconDrawable.getExtraInsetFraction()).toInt()
+                    LayerDrawable(arrayOf(drawable.background, drawable.foreground)).apply {
+                        setBounds(-inset, -inset, 192 + inset, 192 + inset)
+                        draw(android.graphics.Canvas(bitmap))
+                    }
+                    bitmap
+                } else drawable.toBitmap(192, 192)
             }
             catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
         }
     }
-    if (icon != null) ArtworkImage(icon, if (unmasked) modifier else modifier.clip(RoundedCornerShape(18.dp)))
-    else Box(modifier.clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
+    if (icon != null) ArtworkImage(icon, modifier.clip(CarAppIconShape))
+    else Box(modifier.clip(CarAppIconShape).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
         CarGlyph(CarSymbol.Veloce, Modifier.fillMaxSize(.6f), MaterialTheme.colorScheme.primary)
     }
 }

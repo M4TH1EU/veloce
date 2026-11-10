@@ -3,7 +3,6 @@ package ch.broillet.veloce.ui
 import android.media.session.PlaybackState
 import android.graphics.Bitmap
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -48,7 +47,7 @@ fun MediaPlayer(track: NowPlaying?, control: (Long) -> Boolean, modifier: Modifi
         }
         val details: @Composable (Modifier) -> Unit = { area ->
             Column(area.then(if (wide && compact) Modifier.verticalScroll(rememberScrollState()) else Modifier),
-                verticalArrangement = if (wide) Arrangement.SpaceBetween else Arrangement.spacedBy(16.dp)) {
+                verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
                     Text(track?.title ?: stringResource(R.string.start_playback), Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE),
                         style = MaterialTheme.typography.headlineLarge, fontSize = titleSize, lineHeight = (titleSize.value + 6).sp,
@@ -61,6 +60,7 @@ fun MediaPlayer(track: NowPlaying?, control: (Long) -> Boolean, modifier: Modifi
                     if (failed) Text(stringResource(R.string.media_unavailable), color = MaterialTheme.colorScheme.error, maxLines = 1)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
+                if (wide) Spacer(Modifier.weight(1f))
                 track?.let {
                     Box(Modifier.fillMaxWidth().height(if (compact) 60.dp else 64.dp)) {
                         PlaybackTimeline(it, { position -> seekTo(position).also { success -> failed = !success } }, compact)
@@ -68,9 +68,9 @@ fun MediaPlayer(track: NowPlaying?, control: (Long) -> Boolean, modifier: Modifi
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
                         PlaybackControls(it, { failed = !control(it) }, playSize = if (compact) 76.dp else 88.dp)
                     }
-                    if (it.hasSecondaryControls()) Box(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp)) {
-                        PlayerSecondaryControls(it, { failed = !control(it) }, { failed = !customAction(it) }, { failed = !setSpeed(it) },
-                            if (compact) 60.dp else 68.dp)
+                    Box(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp)) {
+                        if (it.hasSecondaryControls()) PlayerSecondaryControls(it, { failed = !control(it) }, { failed = !customAction(it) },
+                            { failed = !setSpeed(it) }, if (compact) 60.dp else 68.dp)
                     }
                 }
             }
@@ -105,14 +105,14 @@ internal fun PlaybackControls(track: NowPlaying?, control: (Long) -> Unit, size:
 }
 
 @Composable
-internal fun CompactMediaPlayer(track: NowPlaying?, open: () -> Unit, browse: () -> Unit, control: (Long) -> Boolean, modifier: Modifier) {
-    val artwork = rememberArtwork(track?.artwork)
+internal fun CompactMediaPlayer(track: NowPlaying?, open: () -> Unit, browse: () -> Unit, control: (Long) -> Boolean,
+    modifier: Modifier, artwork: Bitmap?) {
     var failed by remember(track?.packageName) { mutableStateOf(false) }
     AlbumSceneTheme(artwork, dense = false) {
         BoxWithConstraints(modifier) {
             val compact = maxHeight < 400.dp
-            GlassSurface(Modifier.fillMaxSize().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .22f), RoundedCornerShape(28.dp)),
-                opacity = 1f, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+            GlassSurface(Modifier.fillMaxSize(), CarPanelShape,
+                opacity = .72f, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 if (LocalAppSettings.current.artworkBackground && artwork != null) AlbumBackdrop(artwork, Modifier.matchParentSize(), radius = 32.dp)
                 Column(Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {

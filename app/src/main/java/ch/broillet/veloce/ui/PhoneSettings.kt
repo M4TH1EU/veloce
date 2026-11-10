@@ -101,6 +101,9 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
                 PanelDivider()
                 SettingsRow(stringResource(R.string.bluetooth_settings), connection.audioRoute.takeIf { it.isNotBlank() },
                     CarSymbol.Wireless, openBluetooth)
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.auto_play), stringResource(R.string.auto_play_detail),
+                    settings.autoPlay, { checked -> model.settings.update { it.copy(autoPlay = checked) } })
             }
         }
         item { SectionLabel(stringResource(R.string.notifications_and_media)) }

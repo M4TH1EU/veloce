@@ -9,7 +9,8 @@ import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class CarNotice(val key: String, val app: String, val title: String, val text: String, val postedAt: Long, val packageName: String = "")
+data class CarNotice(val key: String, val app: String, val title: String, val text: String, val postedAt: Long,
+    val packageName: String = "", val messageTime: Long = 0)
 data class NoticeAlert(val notice: CarNotice, val sequence: Long, val createdAt: Long = SystemClock.elapsedRealtime())
 
 class CarNotifications(private val context: Context) {
@@ -20,10 +21,12 @@ class CarNotifications(private val context: Context) {
     private val available = MutableStateFlow(false)
     val connected = available.asStateFlow()
     private var sequence = 0L
+    private val pending = ArrayDeque<NoticeAlert>()
 
     fun connect(notifications: Array<StatusBarNotification>) {
         current.value = notifications.mapNotNull(::read).sortedByDescending { it.postedAt }.take(50)
         latest.value = null
+        pending.clear()
         available.value = true
     }
 
@@ -32,25 +35,39 @@ class CarNotifications(private val context: Context) {
         val previous = current.value.firstOrNull { it.key == notification.key }
         if (notice == null) { remove(notification.key); return }
         current.value = (listOf(notice) + current.value.filterNot { it.key == notice.key }).sortedByDescending { it.postedAt }.take(50)
-        val changed = previous == null || previous.title != notice.title || previous.text != notice.text
-        if (changed && latest.value?.notice?.key == notice.key) latest.value = null
-        if (interrupt && changed && (previous == null || notification.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE == 0)) {
-            latest.value = NoticeAlert(notice, ++sequence)
+        val changed = previous == null || previous.title != notice.title || previous.text != notice.text || previous.messageTime != notice.messageTime
+        val message = notification.notification.category == Notification.CATEGORY_MESSAGE ||
+            notification.notification.extras.containsKey(Notification.EXTRA_MESSAGES)
+        if (interrupt && changed && (previous == null || message || notification.notification.flags and Notification.FLAG_ONLY_ALERT_ONCE == 0)) {
+            val alert = NoticeAlert(notice, ++sequence)
+            if (latest.value == null) latest.value = alert
+            else {
+                if (pending.size >= 10) pending.removeFirst()
+                pending.addLast(alert)
+            }
         }
     }
 
     fun remove(key: String) {
         current.value = current.value.filterNot { it.key == key }
-        if (latest.value?.notice?.key == key) latest.value = null
+        pending.removeAll { it.notice.key == key }
+        if (latest.value?.notice?.key == key) advance()
     }
 
     fun dismissAlert(sequence: Long) {
-        if (latest.value?.sequence == sequence) latest.value = null
+        if (latest.value?.sequence == sequence) advance()
+    }
+
+    private fun advance() {
+        val now = SystemClock.elapsedRealtime()
+        while (pending.isNotEmpty() && now - pending.first().createdAt > 60_000) pending.removeFirst()
+        latest.value = pending.removeFirstOrNull()?.copy(createdAt = now)
     }
 
     fun disconnect() {
         current.value = emptyList()
         latest.value = null
+        pending.clear()
         available.value = false
     }
 
@@ -70,6 +87,6 @@ class CarNotifications(private val context: Context) {
         val app = try {
             context.packageManager.getApplicationInfo(sbn.packageName, PackageManager.ApplicationInfoFlags.of(0)).loadLabel(context.packageManager).toString()
         } catch (_: PackageManager.NameNotFoundException) { sbn.packageName }
-        return CarNotice(sbn.key, app.take(100), title.take(200), text.take(1000), sbn.postTime, sbn.packageName)
+        return CarNotice(sbn.key, app.take(100), title.take(200), text.take(1000), sbn.postTime, sbn.packageName, message?.timestamp ?: 0)
     }
 }

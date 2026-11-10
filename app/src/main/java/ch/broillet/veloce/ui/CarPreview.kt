@@ -6,14 +6,13 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -54,7 +53,7 @@ fun CarPreview(model: HomeModel, modifier: Modifier, close: () -> Unit) {
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-            key(spec) { PreviewSurface(model, spec, Modifier.aspectRatio(width.toFloat() / height).clip(RoundedCornerShape(24.dp)), close) }
+            key(spec) { PreviewSurface(model, spec, Modifier.aspectRatio(width.toFloat() / height).clipToBounds(), close) }
         }
     }
     if (custom) ResolutionDialog(spec, { custom = false }) {

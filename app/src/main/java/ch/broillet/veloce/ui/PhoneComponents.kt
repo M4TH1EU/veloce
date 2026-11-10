@@ -136,7 +136,7 @@ internal fun CabinIllustration(modifier: Modifier = Modifier) {
         Surface(modifier.fillMaxWidth().aspectRatio(1.9f).clearAndSetSemantics { contentDescription = label },
             shape = RoundedCornerShape(24.dp), color = colors.surfaceContainerLowest) {
             Row(Modifier.cabinBackground().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                GlassSurface(Modifier.width(44.dp).fillMaxHeight(), RoundedCornerShape(24.dp), opacity = .96f) {
+                GlassSurface(Modifier.width(44.dp).fillMaxHeight(), CarItemShape, opacity = .72f) {
                     Column(Modifier.fillMaxSize().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween) {
                         CarGlyph(CarSymbol.Veloce, Modifier.size(22.dp), colors.primary)
@@ -147,7 +147,7 @@ internal fun CabinIllustration(modifier: Modifier = Modifier) {
                             style = MaterialTheme.typography.labelSmall.copy(letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified))
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)) {
+                Box(Modifier.weight(1f).fillMaxHeight().clip(CarItemShape).background(colors.surfaceContainer)) {
                     Canvas(Modifier.fillMaxSize()) {
                         val columns = listOf(0f, .23f, .58f, .84f, 1f)
                         val rows = listOf(0f, .24f, .58f, .84f, 1f)
@@ -195,7 +195,7 @@ internal fun CabinIllustration(modifier: Modifier = Modifier) {
                     }
                 }
                 Column(Modifier.width(78.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassSurface(Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(20.dp)) {
+                    GlassSurface(Modifier.weight(1f).fillMaxWidth(), CarItemShape) {
                         CarGlyph(CarSymbol.Music, Modifier.align(Alignment.Center).size(30.dp), colors.primary)
                     }
                     GlassSurface(Modifier.fillMaxWidth().height(40.dp), CircleShape) {

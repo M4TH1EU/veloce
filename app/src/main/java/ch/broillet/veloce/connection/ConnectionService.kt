@@ -146,6 +146,8 @@ class ConnectionService : Service() {
         private var audioSink: AudioSink? = null
         private var capture: PlaybackCapture? = null
         private var audioGeneration = 0
+        private var audioReady = false
+        private var autoPlayHandled = false
         private var locationEnabled = false
         private val wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Veloce:car-connection")
@@ -255,7 +257,13 @@ class ConnectionService : Service() {
                 val sharing = PlaybackCapture(this@ConnectionService, sink,
                     { detail -> scope.launch { if (!closed.get() && audioGeneration == generation && capture != null) app.connections.audio(detail) } },
                     app.connections::log,
-                    { owner, detail -> scope.launch { if (capture === owner) { stopAudio(); app.connections.audio(detail) } } })
+                    { owner, detail -> scope.launch { if (capture === owner) { stopAudio(); app.connections.audio(detail) } } },
+                    ready = { scope.launch {
+                        if (!closed.get() && audioGeneration == generation && capture != null) {
+                            audioReady = true
+                            autoPlay()
+                        }
+                    } })
                 capture = sharing
                 app.connections.audio("Starting playback capture", capturing = true)
                 sharing.start(intent.getIntExtra("result", 0), result)
@@ -267,12 +275,22 @@ class ConnectionService : Service() {
 
         fun stopAudio() {
             audioGeneration++
+            audioReady = false
             capture?.close()
             capture = null
             if (!closed.get()) {
                 foreground(app.connections.state.value.detail, sharing = false)
                 app.connections.audio("Audio sharing stopped", capturing = false)
             }
+        }
+
+        private fun autoPlay() {
+            if (closed.get() || !startedVideo || autoPlayHandled || !app.settings.state.value.autoPlay ||
+                (app.connections.forwardAudio.value && !audioReady)) return
+            autoPlayHandled = true
+            runCatching { app.media.resumeLast() }
+                .onSuccess { app.connections.log("Autoplay requested for Android’s last audio app") }
+                .onFailure { app.connections.log("Could not resume audio: ${it.message}") }
         }
 
         suspend fun disconnect() {
@@ -307,6 +325,7 @@ class ConnectionService : Service() {
                     startedVideo = true
                     app.connections.projecting()
                     status("Projecting launcher · ${mode.width} × ${mode.height}")
+                    autoPlay()
                 } catch (_: CancellationException) {
                     // A disconnect may arrive while the encoder is being prepared.
                 } catch (error: Exception) { failure(error) }

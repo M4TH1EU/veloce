@@ -23,7 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ch.broillet.veloce.ui.GlassSurface
@@ -46,6 +45,9 @@ import ch.broillet.veloce.ui.CarTextButton
 import ch.broillet.veloce.ui.LocalGlassOpacity
 import ch.broillet.veloce.ui.carEntrance
 import ch.broillet.veloce.ui.HostNotice
+import ch.broillet.veloce.ui.CarPanelShape
+import ch.broillet.veloce.ui.CarItemShape
+import ch.broillet.veloce.R
 import kotlinx.coroutines.delay
 
 @Composable
@@ -53,7 +55,7 @@ internal fun CarAppContent(host: CarAppHost, home: () -> Unit, modifier: Modifie
     headerInToolbar: Boolean = false, bottomOverlay: Dp = 0.dp, mapScene: MapScene? = null, mapOverview: Boolean = false) {
     val configuration = android.content.res.Configuration(LocalConfiguration.current)
     LaunchedEffect(host, configuration) { host.updateConfiguration(configuration) }
-    CompositionLocalProvider(LocalGlassOpacity provides .96f) {
+    CompositionLocalProvider(LocalGlassOpacity provides .8f) {
         Box(modifier) {
             val failure = host.error
             val template = host.template
@@ -281,7 +283,7 @@ private fun MapTemplateContent(template: Template, host: CarAppHost, modifier: M
         }
         Row(Modifier.fillMaxSize().padding(insets),
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (panelWidth > 0.dp) GlassSurface(Modifier.width(panelWidth).padding(bottom = bottomOverlay).fillMaxHeight(), RoundedCornerShape(28.dp)) {
+            if (panelWidth > 0.dp) GlassSurface(Modifier.width(panelWidth).padding(bottom = bottomOverlay).fillMaxHeight(), CarPanelShape) {
                 Box(Modifier.padding(8.dp)) {
                     MapPanel(template, host)
                 }
@@ -338,7 +340,7 @@ private fun MapPanel(template: Template, host: CarAppHost) {
                 TemplateHeader(template.header, template.title, template.headerAction, host)
                 Loading(template.isLoading)
                 ItemListContent(template.itemList, host, Modifier.weight(1f))
-                template.navigateAction?.let { ActionButton(it, host) }
+                template.navigateAction?.let { ActionButton(it, host, fallbackLabel = stringResource(R.string.start_route), fallbackSymbol = CarSymbol.Navigation) }
             }
         }
     }
@@ -347,7 +349,7 @@ private fun MapPanel(template: Template, host: CarAppHost) {
 @Composable
 private fun NavigationInfo(template: NavigationTemplate, host: CarAppHost) {
     if (template.navigationInfo == null) return
-    GlassSurface(Modifier.widthIn(max = 360.dp), RoundedCornerShape(24.dp)) {
+    GlassSurface(Modifier.widthIn(max = 360.dp), CarPanelShape) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (val info = template.navigationInfo) {
                 is RoutingInfo -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -375,6 +377,7 @@ private fun NavigationInfo(template: NavigationTemplate, host: CarAppHost) {
 
 @Composable
 private fun TravelInfo(estimate: TravelEstimate) {
+    val arrival = arrivalTime(estimate)
     GlassSurface {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -382,6 +385,7 @@ private fun TravelInfo(estimate: TravelEstimate) {
                     style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
                 Text(estimate.remainingDistance.distance(), style = MaterialTheme.typography.titleLarge)
             }
+            if (arrival != null) Text(stringResource(R.string.arrival_time, arrival), style = MaterialTheme.typography.titleMedium)
             if (estimate.tripText.text().isNotBlank()) Text(estimate.tripText.text(), style = MaterialTheme.typography.titleMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -427,7 +431,7 @@ private fun ListItemContent(item: Item, list: ItemList?, index: Int, host: CarAp
         if (selection != null) host.event { selection.sendSelected(index, it) } else host.click(item.onClickDelegate)
     }) else null, enabled = item.isEnabled, selected = selection != null && list.selectedIndex == index,
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).heightIn(min = 80.dp),
-        shape = RoundedCornerShape(20.dp)) {
+        shape = CarItemShape) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (selection != null) RadioButton(selected = list.selectedIndex == index, onClick = null)
             CarImage(item.image, host, Modifier.size(40.dp))
@@ -485,33 +489,30 @@ private fun Actions(actions: List<Action>, host: CarAppHost) {
 
 @Composable
 internal fun ActionButton(action: Action, host: CarAppHost, compact: Boolean = false,
-    size: Dp = if (compact) 64.dp else 68.dp, onClick: (() -> Unit)? = null) {
+    size: Dp = if (compact) 64.dp else 68.dp, fallbackLabel: String? = null, fallbackSymbol: CarSymbol = CarSymbol.Info,
+    onClick: (() -> Unit)? = null) {
     val click = onClick ?: { host.click(action) }
-    val opacity = if (compact) .96f else LocalGlassOpacity.current
+    val opacity = if (compact) .8f else LocalGlassOpacity.current
     if (action.type == Action.TYPE_BACK) {
         GlassIconButton(CarSymbol.Back, "Back", click, enabled = action.isEnabled, opacity = opacity, size = size)
         return
     }
-    val title = action.title.text().trim()
-    GlassSurface(onClick = click, enabled = action.isEnabled, opacity = opacity,
-        modifier = Modifier.heightIn(min = size).widthIn(min = size, max = if (compact) 200.dp else Dp.Infinity).semantics {
-            if (title.isNotBlank()) contentDescription = title
-        }, shape = RoundedCornerShape(40.dp)) {
-        Row(Modifier.align(Alignment.Center).padding(horizontal = if (compact && title.isEmpty()) 12.dp else 16.dp,
-            vertical = if (compact && title.isNotEmpty()) 16.dp else 12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) { ActionLabel(action, host) }
+    val title = action.title.actionTitle().ifEmpty { fallbackLabel.orEmpty() }.ifEmpty {
+        when (action.type) { Action.TYPE_APP_ICON -> "Home"; Action.TYPE_PAN -> "Pan"; else -> "" }
     }
-}
-
-@Composable
-private fun RowScope.ActionLabel(action: Action, host: CarAppHost) {
-    val title = action.title.text().trim().ifEmpty {
-        when (action.type) { Action.TYPE_BACK -> "Back"; Action.TYPE_APP_ICON -> "Home"; Action.TYPE_PAN -> "Pan"; else -> "" }
+    val primary = action.flags and Action.FLAG_PRIMARY != 0 || fallbackLabel != null
+    val description = title.ifBlank { stringResource(R.string.information) }
+    val icon = action.icon ?: action.title.inlineIcon()
+    val leading: (@Composable () -> Unit)? = if (icon != null || title.isEmpty() || fallbackSymbol != CarSymbol.Info) ({
+        CarImage(icon, host, Modifier.size(28.dp), defaultTint = LocalContentColor.current,
+            fallback = if (action.type == Action.TYPE_PAN) CarSymbol.Pan else fallbackSymbol)
+    }) else null
+    val modifier = Modifier.widthIn(min = size, max = if (compact) 200.dp else 320.dp).semantics { contentDescription = description }
+    if (title.isNotEmpty()) CarTextButton(title, click, modifier, selected = primary, enabled = action.isEnabled, size = size, leading = leading)
+    else GlassSurface(modifier.size(size), RoundedCornerShape(size / 2), selected = primary,
+        onClick = click, enabled = action.isEnabled, opacity = opacity) {
+        Box(Modifier.align(Alignment.Center)) { leading?.invoke() }
     }
-    CarImage(action.icon, host, Modifier.size(32.dp), defaultTint = MaterialTheme.colorScheme.onSurface,
-        fallback = CarSymbol.Info.takeIf { title.isEmpty() })
-    if (title.isNotEmpty()) Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
-        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
 }
 
 @Composable
@@ -521,17 +522,15 @@ internal fun CarImage(icon: CarIcon?, host: CarAppHost, modifier: Modifier = Mod
         fallback?.let { CarGlyph(it, modifier.size(32.dp), defaultTint ?: MaterialTheme.colorScheme.onSurface) }
         return
     }
-    val context = LocalContext.current
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, icon) {
+    val tinted = defaultTint != null && icon.type != CarIcon.TYPE_APP_ICON
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, host, icon.icon, icon.type, tinted) {
         value = withContext(Dispatchers.IO) {
             runCatching {
-                val drawable = if (icon.type == CarIcon.TYPE_APP_ICON) context.packageManager.getApplicationIcon(host.app.component.packageName)
-                    else icon.icon?.loadDrawable(context)
-                drawable?.toBitmap(64, 64)?.asImageBitmap()
+                loadCarImage(host.imageContext, icon, host.app.component.packageName, tinted)?.asImageBitmap()
             }.getOrNull()
         }
     }
-    val tint = icon.tint?.let { color ->
+    val tint = if (icon.type == CarIcon.TYPE_APP_ICON) null else defaultTint ?: icon.tint?.let { color ->
         when (color.type) {
             CarColor.TYPE_CUSTOM -> Color(color.colorDark)
             CarColor.TYPE_PRIMARY -> MaterialTheme.colorScheme.primary
@@ -542,7 +541,7 @@ internal fun CarImage(icon: CarIcon?, host: CarAppHost, modifier: Modifier = Mod
             CarColor.TYPE_YELLOW -> Color(0xFFE9A240)
             else -> MaterialTheme.colorScheme.onSurface
         }
-    } ?: defaultTint.takeUnless { icon.type == CarIcon.TYPE_APP_ICON }
+    }
     bitmap?.let { Image(it, contentDescription = null, modifier = modifier.size(32.dp), colorFilter = tint?.let(ColorFilter::tint)) }
         ?: when (icon.type) {
             CarIcon.TYPE_BACK -> CarGlyph(CarSymbol.Back, modifier.size(32.dp), MaterialTheme.colorScheme.onSurface)

@@ -25,6 +25,7 @@ internal class PlaybackCapture(
     private val status: (String) -> Unit,
     private val log: (String) -> Unit,
     private val ended: (PlaybackCapture, String) -> Unit,
+    private val ready: () -> Unit = {},
 ) : Closeable {
     private val closed = AtomicBoolean(false)
     private val local = LocalAudioState(context, log)
@@ -75,6 +76,7 @@ internal class PlaybackCapture(
             recorder.startRecording()
             if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IOException("Playback capture did not start")
             status("Audio capture ready · ${mode.description}")
+            ready()
             val buffer = ByteArray(chunk)
             val began = System.nanoTime() / 1_000
             var frames = 0L

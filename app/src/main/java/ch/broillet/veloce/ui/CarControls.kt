@@ -7,20 +7,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
 import ch.broillet.veloce.R
 
 @Composable
 internal fun CarTextButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    symbol: CarSymbol? = null, selected: Boolean = false, enabled: Boolean = true) {
-    GlassSurface(modifier.heightIn(min = 68.dp), onClick = onClick, selected = selected, enabled = enabled,
-        shape = RoundedCornerShape(34.dp)) {
+    symbol: CarSymbol? = null, selected: Boolean = false, enabled: Boolean = true, size: Dp = 68.dp,
+    leading: (@Composable () -> Unit)? = null) {
+    GlassSurface(modifier.heightIn(min = size), onClick = onClick, selected = selected, enabled = enabled,
+        shape = RoundedCornerShape(size / 2)) {
         Row(Modifier.align(Alignment.Center).padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             val ink = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary
-            symbol?.let { CarGlyph(it, Modifier.size(28.dp), ink) }
-            Text(label, style = MaterialTheme.typography.titleMedium, color = ink)
+            CompositionLocalProvider(LocalContentColor provides ink) {
+                if (leading != null) leading() else symbol?.let { CarGlyph(it, Modifier.size(28.dp), ink) }
+                Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
@@ -44,7 +48,7 @@ internal fun CarSearchField(value: String, onValueChange: (String) -> Unit, hint
 
 @Composable
 internal fun HostNotice(message: String, dismiss: () -> Unit, modifier: Modifier = Modifier) {
-    GlassSurface(modifier, RoundedCornerShape(24.dp), opacity = .98f) {
+    GlassSurface(modifier, CarPanelShape, opacity = .88f) {
         Row(Modifier.height(68.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             CarGlyph(CarSymbol.Warning, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
@@ -55,7 +59,7 @@ internal fun HostNotice(message: String, dismiss: () -> Unit, modifier: Modifier
 }
 
 @Composable
-internal fun CarRefreshButton(refresh: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+internal fun CarRefreshButton(refresh: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, loading: Boolean = false) {
     val label = stringResource(R.string.refresh)
-    GlassIconButton(CarSymbol.Refresh, label, refresh, modifier, enabled = enabled)
+    GlassIconButton(CarSymbol.Refresh, label, refresh, modifier, enabled = enabled && !loading, rotating = loading)
 }

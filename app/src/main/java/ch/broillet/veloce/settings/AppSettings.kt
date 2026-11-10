@@ -25,6 +25,7 @@ data class AppSettings(
     val clockFormat: ClockFormat = ClockFormat.SYSTEM,
     val notificationBanners: Boolean = true,
     val artworkBackground: Boolean = true,
+    val autoPlay: Boolean = false,
     val hiddenAppPackages: Set<String> = emptySet(),
 ) {
     fun isAppVisible(packageName: String): Boolean = packageName !in hiddenAppPackages
@@ -42,6 +43,7 @@ class SettingsStore(context: Context) {
         clockFormat = read("clock_format", ClockFormat.SYSTEM),
         notificationBanners = preferences.getBoolean("notification_banners", true),
         artworkBackground = preferences.getBoolean("artwork_background", true),
+        autoPlay = preferences.getBoolean("auto_play", false),
         hiddenAppPackages = preferences.getStringSet("hidden_apps", emptySet()).orEmpty().toSet(),
     ))
     val state = mutable.asStateFlow()
@@ -55,6 +57,7 @@ class SettingsStore(context: Context) {
             putString("clock_format", next.clockFormat.name)
             putBoolean("notification_banners", next.notificationBanners)
             putBoolean("artwork_background", next.artworkBackground)
+            putBoolean("auto_play", next.autoPlay)
             putStringSet("hidden_apps", next.hiddenAppPackages)
         }
         mutable.value = next
