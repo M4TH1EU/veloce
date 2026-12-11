@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ch.broillet.veloce.R
 
@@ -37,7 +38,7 @@ internal fun CarKeyboardHost(navigation: CarNavigation, content: @Composable () 
         CompositionLocalProvider(LocalCarKeyboard provides { request = it }, content = content)
         request?.let { input ->
             CarOverlay({ request = null }) {
-                key(input) { CarKeyboard(input, { request = null }) }
+                key(input) { CarKeyboard(input, { request = null }, Modifier.align(Alignment.BottomCenter).padding(8.dp)) }
             }
         }
     }
@@ -53,7 +54,7 @@ internal fun CarOverlay(dismiss: () -> Unit, content: @Composable BoxScope.() ->
 }
 
 @Composable
-private fun CarKeyboard(request: CarKeyboardRequest, close: () -> Unit) {
+internal fun CarKeyboard(request: CarKeyboardRequest, close: () -> Unit, modifier: Modifier = Modifier) {
     var value by remember { mutableStateOf(TextFieldValue(request.text, TextRange(request.text.length))) }
     var upper by remember { mutableStateOf(false) }
     var symbols by remember { mutableStateOf(false) }
@@ -74,7 +75,7 @@ private fun CarKeyboard(request: CarKeyboardRequest, close: () -> Unit) {
         replace("")
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Surface(Modifier.padding(12.dp).widthIn(max = 900.dp).fillMaxWidth().onPreviewKeyEvent { event ->
+    Surface(modifier.widthIn(max = 1120.dp).fillMaxWidth().heightIn(max = 360.dp).onPreviewKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) false
         else when (event.nativeKeyEvent.keyCode) {
             android.view.KeyEvent.KEYCODE_DEL -> { erase(); true }
@@ -83,37 +84,40 @@ private fun CarKeyboard(request: CarKeyboardRequest, close: () -> Unit) {
                 replace(String(Character.toChars(it))); true
             } ?: false
         }
-    }.focusRequester(focus).focusable(), shape = RoundedCornerShape(36.dp),
+    }.focusRequester(focus).focusable(), shape = CarPanelShape,
         color = MaterialTheme.colorScheme.surfaceContainer) {
-        BoxWithConstraints(Modifier.padding(16.dp)) {
-            val keyHeight = ((maxHeight - 164.dp) / 4).coerceIn(40.dp, 76.dp)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextField(value, { value = it }, Modifier.weight(1f), readOnly = true, singleLine = true, shape = RoundedCornerShape(20.dp),
+        BoxWithConstraints(Modifier.padding(8.dp)) {
+            val spacing = if (maxWidth < 560.dp) 2.dp else 6.dp
+            val keyHeight = ((maxHeight - 56.dp - spacing * 4) / 4).coerceIn(0.dp, 68.dp)
+            val rows = if (symbols) listOf("1234567890", "@#€%&*()-", "!\"':;/?.,") else layout.rows
+            val columns = maxOf(rows[0].length, rows[1].length, rows[2].length + if (symbols) 1 else 2)
+            Column(verticalArrangement = Arrangement.spacedBy(spacing)) {
+                Row(Modifier.height(56.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextField(value, { value = it }, Modifier.weight(1f), readOnly = true, singleLine = true, shape = RoundedCornerShape(16.dp),
                         placeholder = { Text(request.hint) }, textStyle = MaterialTheme.typography.titleLarge)
-                    GlassIconButton(CarSymbol.Close, stringResource(R.string.close_keyboard), close)
+                    GlassIconButton(CarSymbol.Close, stringResource(R.string.close_keyboard), close, size = 56.dp, opacity = 0f)
                 }
-                val rows = if (symbols) listOf("1234567890", "@#€%&*()-", "!\"':;/?.,")
-                    else layout.rows
                 rows.forEachIndexed { index, letters ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = if (index == 1) 20.dp else 0.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (index == 2 && !symbols) KeyboardKey("", { upper = !upper }, Modifier.weight(1.3f).height(keyHeight), upper,
+                    val controls = if (index != 2) 0 else if (symbols) 1 else 2
+                    val inset = (columns - letters.length - controls) / 2f
+                    Row(Modifier.fillMaxWidth().height(keyHeight), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                        if (inset > 0) Spacer(Modifier.weight(inset))
+                        if (index == 2 && !symbols) KeyboardKey("", { upper = !upper }, Modifier.weight(1f).fillMaxHeight(), upper,
                             stringResource(R.string.keyboard_shift), CarSymbol.Shift)
                         letters.forEach { letter ->
                             val text = if (upper) letter.toString().uppercase(layout.locale) else letter.toString()
-                            KeyboardKey(text, { replace(text) }, Modifier.weight(1f).height(keyHeight))
+                            KeyboardKey(text, { replace(text) }, Modifier.weight(1f).fillMaxHeight())
                         }
-                        if (index == 2) KeyboardKey("", ::erase, Modifier.weight(1.3f).height(keyHeight),
+                        if (index == 2) KeyboardKey("", ::erase, Modifier.weight(1f).fillMaxHeight(),
                             label = stringResource(R.string.keyboard_delete), symbol = CarSymbol.Backspace)
+                        if (inset > 0) Spacer(Modifier.weight(inset))
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    KeyboardKey(if (symbols) "ABC" else "123", { symbols = !symbols }, Modifier.weight(1.3f).height(keyHeight))
-                    KeyboardKey(layout.locale.getDisplayLanguage(layout.locale), { replace(" ") }, Modifier.weight(4f).height(keyHeight),
-                        label = stringResource(R.string.keyboard_space))
+                Row(Modifier.fillMaxWidth().height(keyHeight), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+                    KeyboardKey(if (symbols) "ABC" else "123", { symbols = !symbols }, Modifier.weight(1.5f).fillMaxHeight())
+                    KeyboardKey(stringResource(R.string.keyboard_space), { replace(" ") }, Modifier.weight(5.5f).fillMaxHeight())
                     KeyboardKey(stringResource(R.string.search), { request.submit(value.text); close() },
-                        Modifier.weight(2f).height(keyHeight), selected = true)
+                        Modifier.weight(3f).fillMaxHeight(), selected = true)
                 }
             }
         }
@@ -122,9 +126,12 @@ private fun CarKeyboard(request: CarKeyboardRequest, close: () -> Unit) {
 
 @Composable
 private fun KeyboardKey(text: String, click: () -> Unit, modifier: Modifier, selected: Boolean = false, label: String = text, symbol: CarSymbol? = null) {
-    GlassSurface(modifier.semantics { contentDescription = label }, RoundedCornerShape(if (selected) 28.dp else 12.dp),
-        onClick = click, selected = selected, opacity = 1f) {
-        if (symbol != null) CarGlyph(symbol, Modifier.size(28.dp).align(Alignment.Center), LocalContentColor.current)
-        else Text(text, Modifier.align(Alignment.Center), style = MaterialTheme.typography.titleLarge)
+    Surface(click, modifier.semantics { contentDescription = label }, shape = RoundedCornerShape(12.dp),
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface) {
+        Box(contentAlignment = Alignment.Center) {
+            if (symbol != null) CarGlyph(symbol, Modifier.size(28.dp), LocalContentColor.current)
+            else Text(text, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }

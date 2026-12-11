@@ -10,8 +10,11 @@ class MediaAccessService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         app.media.connect()
-        try { app.notifications.connect(activeNotifications ?: emptyArray()) }
-        catch (_: SecurityException) { app.notifications.disconnect() }
+        try {
+            val notices = activeNotifications ?: emptyArray()
+            app.notifications.connect(notices)
+            app.calls.connect(notices)
+        } catch (_: SecurityException) { app.notifications.disconnect(); app.calls.disconnect() }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap) {
@@ -19,20 +22,24 @@ class MediaAccessService : NotificationListenerService() {
         val alert = rankingMap.getRanking(sbn.key, ranking) && ranking.importance >= NotificationManager.IMPORTANCE_DEFAULT &&
             ranking.matchesInterruptionFilter()
         app.notifications.posted(sbn, alert)
+        app.calls.posted(sbn)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         app.notifications.remove(sbn.key)
+        app.calls.remove(sbn.key)
     }
 
     override fun onListenerDisconnected() {
         app.media.disconnect()
         app.notifications.disconnect()
+        app.calls.disconnect()
     }
 
     override fun onDestroy() {
         app.media.disconnect()
         app.notifications.disconnect()
+        app.calls.disconnect()
         super.onDestroy()
     }
 }

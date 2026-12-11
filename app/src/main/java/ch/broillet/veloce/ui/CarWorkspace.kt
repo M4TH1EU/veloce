@@ -36,6 +36,7 @@ class CarWorkspace(
         navigation.selected = app
         navigation.player = false
         navigation.notificationsOpen = false
+        navigation.phoneOpen = false
         navigation.lyrics = false
         navigation.dashboard = canSplit && app.kind == AppKind.MAP && splitScreen
         updateVisibility()
@@ -52,12 +53,12 @@ class CarWorkspace(
                     opened.close()
                     navigation.dashboard = false
                     if (navigation.selected?.component == app.component) {
-                        if (!navigation.player && !navigation.notificationsOpen) navigation.home()
+                        if (!navigation.player && !navigation.notificationsOpen && !navigation.phoneOpen) navigation.home()
                         else navigation.selected = null
                     }
                 }
             }, log, navigation::home, onNavigationStarted = {
-                if (host === opened && navigation.selected?.component == app.component && !navigation.player && !navigation.notificationsOpen) setSplitLayout(false)
+                if (host === opened && navigation.selected?.component == app.component && !navigation.player && !navigation.notificationsOpen && !navigation.phoneOpen) setSplitLayout(false)
             })
             host = opened
             opened.setVisible(navigation.projected)
@@ -69,13 +70,14 @@ class CarWorkspace(
         check(!closed && canSplit && map.kind == AppKind.MAP)
         openHost(map)
         navigation.notificationsOpen = false
+        navigation.phoneOpen = false
         navigation.lyrics = false
         setSplitLayout(true)
         updateVisibility()
     }
 
     fun updateVisibility() {
-        host?.setVisible(navigation.projected && !navigation.notificationsOpen &&
+        host?.setVisible(navigation.projected && !navigation.notificationsOpen && !navigation.phoneOpen &&
             (navigation.dashboard || (navigation.selected?.component == host?.app?.component && !navigation.player)))
     }
 
@@ -94,6 +96,7 @@ class CarWorkspace(
         library = null
         navigation.appBack = null
         navigation.mediaKey = null
+        navigation.phoneBack = null
         navigation.home()
     }
 }

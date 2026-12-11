@@ -74,6 +74,8 @@ class CarNotifications(private val context: Context) {
     private fun read(sbn: StatusBarNotification): CarNotice? {
         val notification = sbn.notification
         if (sbn.packageName == context.packageName || sbn.isOngoing || notification.visibility == Notification.VISIBILITY_SECRET ||
+            notification.category == Notification.CATEGORY_CALL ||
+            notification.extras.getString(Notification.EXTRA_TEMPLATE) == Notification.CallStyle::class.java.name ||
             notification.flags and (Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_LOCAL_ONLY) != 0 ||
             notification.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)) return null
         val extras = notification.extras

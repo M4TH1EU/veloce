@@ -43,7 +43,7 @@
     <string name="rewind">Rewind</string>
     <string name="fast_forward">Forward</string>
     <string name="search">Search</string>
-    <string name="no_apps">No apps to show. Install a compatible app or choose apps to show in Veloce on your phone.</string>
+    <string name="no_apps">No compatible navigation or media apps found. Install a compatible app or choose apps to show in Veloce on your phone.</string>
     <string name="stop_navigation">Stop route</string>
     <string name="remaining_minutes">%1$d min</string>
     <string name="media_browse_denied">Browsing may be restricted by this app. Try Now playing; an existing session can also be controlled with notification access.</string>

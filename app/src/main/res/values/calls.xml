@@ -1,0 +1,37 @@
+<resources>
+    <string name="phone">Phone</string>
+    <string name="phone_calls">Phone calls and contacts</string>
+    <string name="phone_calls_detail">Call contacts and manage calls from the car. Enable notification access for caller details and compatible calling apps. Pair your car for Bluetooth call audio.</string>
+    <string name="app_permissions">App permissions</string>
+    <string name="call_permission_status">Phone: %1$s · Contacts: %2$s</string>
+    <string name="access_granted">allowed</string>
+    <string name="access_missing">not allowed</string>
+    <string name="call_permissions_needed">Enable phone access in Veloce’s Settings on your phone.</string>
+    <string name="contacts_permissions_needed">Enable contacts access in Veloce’s Settings on your phone.</string>
+    <string name="call_action_failed">The call action could not be completed. Use your phone to continue.</string>
+    <string name="call_unlock_required">Unlock your phone to use this call action.</string>
+    <string name="contacts">Contacts</string>
+    <string name="favorites">Favorites</string>
+    <string name="keypad">Keypad</string>
+    <string name="contact_alphabet">A–Z</string>
+    <string name="pick_contact_letter">Jump to a letter</string>
+    <string name="contacts_empty">No contacts with phone numbers</string>
+    <string name="favorites_empty">Your favorite contacts will appear here</string>
+    <string name="contacts_failed">Could not read contacts. Check contacts access on your phone.</string>
+    <string name="call_number">Call %1$s</string>
+    <string name="confirm_call">Call %1$s?</string>
+    <string name="start_call">Call</string>
+    <string name="enter_number">Enter a phone number</string>
+    <string name="answer_call">Answer</string>
+    <string name="answer_video_call">Answer video call</string>
+    <string name="decline_call">Decline</string>
+    <string name="end_call">End call</string>
+    <string name="incoming_call">Incoming call</string>
+    <string name="ongoing_call">In call / dialing</string>
+    <string name="connected_call">In call</string>
+    <string name="unknown_caller">Unknown caller</string>
+    <string name="call_status">Call</string>
+    <string name="call_controls_unavailable">This app has not provided car call controls. Continue on your phone.</string>
+    <string name="minimize_call">Minimize call</string>
+    <string name="expand_call">Show full call</string>
+</resources>

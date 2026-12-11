@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         model.refresh()
+        (application as VeloceApplication).calls.refreshPermissions()
         model.connections.state.value.sessionId?.let { session ->
             startService(Intent(this, ConnectionService::class.java).setAction("prepare").putExtra("session", session))
         }

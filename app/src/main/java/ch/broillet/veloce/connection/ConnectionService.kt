@@ -141,6 +141,12 @@ class ConnectionService : Service() {
         private val navigation = CarNavigation()
         private val buttons = CarButtons({ code -> navigation.mediaKey?.invoke(code) ?: app.media.key(code) }, {
             app.connections.log("Assistant button received (not implemented)")
+        }, { code ->
+            if (!app.calls.key(code)) {
+                if (code == KeyEvent.KEYCODE_CALL || code == KeyEvent.KEYCODE_HEADSETHOOK && app.calls.calls.value.isNotEmpty()) navigation.phone()
+                else if (code == KeyEvent.KEYCODE_HEADSETHOOK) navigation.mediaKey?.invoke(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    ?: app.media.key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            }
         })
         val id = UUID.randomUUID().toString()
         private var audioSink: AudioSink? = null

@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -80,6 +81,7 @@ class MediaPresentationTest {
         var frameTime = 0L
         fun waitUntil(condition: () -> Boolean) {
             repeat(150) {
+                Snapshot.sendApplyNotifications()
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
                 frameTime += 16_000_000
                 clock.sendFrame(frameTime)

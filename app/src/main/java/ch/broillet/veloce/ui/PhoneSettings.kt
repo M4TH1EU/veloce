@@ -106,6 +106,8 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
                     settings.autoPlay, { checked -> model.settings.update { it.copy(autoPlay = checked) } })
             }
         }
+        item { SectionLabel(stringResource(R.string.phone_calls)) }
+        item { PhoneCallsSettings() }
         item { SectionLabel(stringResource(R.string.notifications_and_media)) }
         item {
             PhonePanel {

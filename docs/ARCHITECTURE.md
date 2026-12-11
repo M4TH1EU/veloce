@@ -28,6 +28,9 @@ reverse-engineered references describe the projection wire protocol.
   bindings include the host's foreground capabilities, including navigation location.
 - Playback capture belongs to the connection, not the visible app. Cleanup restores
   acquired media mute and optional screen-share settings, with process-restart recovery.
+- `CarCalls` retains call notifications and their app-provided actions in memory.
+  Each car display leases carrier-call monitoring; closing the last display stops
+  the SIM callbacks. Call audio uses Android's normal call route. See [Call support](CALLS.md).
 
 ## Boundaries
 

@@ -3,7 +3,7 @@
 
 An independent Android car-projection client for Android 14+, without Google Play
 services or root. USB and wireless connections share a launcher, AndroidX car-app
-host, media browser, and playback-audio forwarding.
+host, media browser, phone controls, and playback-audio forwarding.
 
 Veloce is experimental, not an official Android Auto client or a fully conformant
 Car App Library host. Compatibility depends on the phone, head unit, and apps.

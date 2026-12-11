@@ -26,7 +26,7 @@ import ch.broillet.veloce.R
 import ch.broillet.veloce.apps.CarApp
 
 @Composable
-internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () -> Unit, pager: PagerState,
+internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () -> Unit, phone: () -> Unit, pager: PagerState,
     pageCountChanged: (Int) -> Unit, modifier: Modifier) {
     Column(modifier) {
         if (apps.isEmpty()) Text(stringResource(R.string.no_apps), Modifier.padding(bottom = 8.dp),
@@ -39,7 +39,7 @@ internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () ->
             val cellHeight = (maxHeight - 12.dp * (rows - 1)) / rows
             val iconSize = minOf(96.dp, cellHeight - labelHeight - 8.dp).coerceAtLeast(32.dp)
             val capacity = columns * rows
-            val count = (apps.size + capacity) / capacity
+            val count = (apps.size + 1 + capacity) / capacity
             SideEffect { pageCountChanged(count) }
             HorizontalPager(pager, Modifier.fillMaxSize(), pageSpacing = 24.dp) { page ->
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -52,7 +52,10 @@ internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () ->
                                     if (app != null) AppPageItem(app.label, { open(app) }, iconSize, labelLines) {
                                         PackageIcon(app.component.packageName, Modifier.fillMaxSize())
                                     }
-                                    else if (index == apps.size) AppPageItem(stringResource(R.string.return_to_car), exit, iconSize, labelLines) {
+                                    else if (index == apps.size) AppPageItem(stringResource(R.string.phone), phone, iconSize, labelLines) {
+                                        CarGlyph(CarSymbol.Phone, Modifier.size(iconSize * .5f).align(Alignment.Center), MaterialTheme.colorScheme.onPrimaryContainer)
+                                    }
+                                    else if (index == apps.size + 1) AppPageItem(stringResource(R.string.return_to_car), exit, iconSize, labelLines) {
                                         CarGlyph(CarSymbol.Car, Modifier.size(iconSize * .5f).align(Alignment.Center),
                                             MaterialTheme.colorScheme.onPrimaryContainer)
                                     }

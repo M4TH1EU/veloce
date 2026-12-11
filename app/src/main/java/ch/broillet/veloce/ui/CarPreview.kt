@@ -5,6 +5,7 @@ import android.graphics.Matrix
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -66,7 +67,11 @@ private fun PreviewSurface(model: HomeModel, spec: ScreenSpec, modifier: Modifie
     var error by remember { mutableStateOf<String?>(null) }
     val navigation = remember { CarNavigation() }
     val app = LocalContext.current.applicationContext as VeloceApplication
-    val buttons = remember(navigation) { CarButtons({ navigation.mediaKey?.invoke(it) }, { app.connections.log("Assistant button received (not implemented)") }) }
+    val buttons = remember(navigation) { CarButtons({ navigation.mediaKey?.invoke(it) }, { app.connections.log("Assistant button received (not implemented)") },
+        { code -> if (!app.calls.key(code)) {
+            if (code == KeyEvent.KEYCODE_CALL || code == KeyEvent.KEYCODE_HEADSETHOOK && app.calls.calls.value.isNotEmpty()) navigation.phone()
+            else if (code == KeyEvent.KEYCODE_HEADSETHOOK) navigation.mediaKey?.invoke(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        } }) }
     Box(modifier) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
