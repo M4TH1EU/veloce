@@ -28,13 +28,14 @@ class CarWorkspace(
 
     fun open(app: CarApp) {
         check(!closed)
-        if (app.kind == AppKind.AUDIO && (library?.app?.component != app.component || library?.page?.error != null)) {
+        if (app.kind == AppKind.AUDIO && !app.sessionOnly && (library?.app?.component != app.component || library?.page?.error != null)) {
             library?.close()
             library = MediaLibrary(context, app, log).also { it.connect() }
         }
-        if (app.kind != AppKind.AUDIO) openHost(app)
+        if (!app.sessionOnly && app.kind != AppKind.AUDIO) openHost(app)
         navigation.selected = app
-        navigation.player = false
+        navigation.tool = null
+        navigation.player = app.sessionOnly && app.kind == AppKind.AUDIO
         navigation.notificationsOpen = false
         navigation.lyrics = false
         navigation.dashboard = canSplit && app.kind == AppKind.MAP && splitScreen
@@ -58,6 +59,11 @@ class CarWorkspace(
                 }
             }, log, navigation::home, onNavigationStarted = {
                 if (host === opened && navigation.selected?.component == app.component && !navigation.player && !navigation.notificationsOpen) setSplitLayout(false)
+            }, vehicle = navigation.vehicle, carModel = navigation.carModel, onTurn = {
+                if (host === opened) {
+                    navigation.clusterTurn.value = it
+                    navigation.clusterApp.value = app.takeIf { it.cluster && opened.navigating }
+                }
             })
             host = opened
             opened.setVisible(navigation.projected)
@@ -70,12 +76,13 @@ class CarWorkspace(
         openHost(map)
         navigation.notificationsOpen = false
         navigation.lyrics = false
+        navigation.tool = null
         setSplitLayout(true)
         updateVisibility()
     }
 
     fun updateVisibility() {
-        host?.setVisible(navigation.projected && !navigation.notificationsOpen &&
+        host?.setVisible(navigation.projected && !navigation.notificationsOpen && navigation.tool == null &&
             (navigation.dashboard || (navigation.selected?.component == host?.app?.component && !navigation.player)))
     }
 

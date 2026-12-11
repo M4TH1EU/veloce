@@ -5,6 +5,7 @@ import android.graphics.Matrix
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -66,6 +67,7 @@ fun CarPreview(model: HomeModel, modifier: Modifier, close: () -> Unit) {
 private fun PreviewSurface(model: HomeModel, spec: ScreenSpec, modifier: Modifier, close: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     val navigation = remember { CarNavigation() }
+    BackHandler { navigation.back(close) }
     val app = LocalContext.current.applicationContext as VeloceApplication
     val buttons = remember(navigation) { CarButtons({ navigation.mediaKey?.invoke(it) }, { app.connections.log("Assistant button received (not implemented)") }) }
     Box(modifier) {

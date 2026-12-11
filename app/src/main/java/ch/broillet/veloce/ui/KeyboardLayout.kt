@@ -32,7 +32,7 @@ private fun keyboardLayout(subtype: InputMethodSubtype?, fallback: Locale): CarK
     val hints = listOfNotNull(
         subtype?.getExtraValueOf("KeyboardLayoutSet"),
         if (Build.VERSION.SDK_INT >= 36) subtype?.layoutLabelNonLocalized?.toString() else null,
-        subtype?.physicalKeyboardHintLayoutType,
+        if (Build.VERSION.SDK_INT >= 34) subtype?.physicalKeyboardHintLayoutType else null,
     )
     val explicit = hints.firstNotNullOfOrNull { hint ->
         val name = hint.lowercase(Locale.ROOT)

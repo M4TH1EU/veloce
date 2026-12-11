@@ -27,8 +27,9 @@ import ch.broillet.veloce.apps.CarApp
 
 @Composable
 internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () -> Unit, pager: PagerState,
-    pageCountChanged: (Int) -> Unit, modifier: Modifier) {
+    pageCountChanged: (Int) -> Unit, modifier: Modifier, localHome: Boolean, openTool: (CarTool) -> Unit) {
     Column(modifier) {
+        val tools = CarTool.entries.filter { it != CarTool.ALL_APPS || localHome }
         if (apps.isEmpty()) Text(stringResource(R.string.no_apps), Modifier.padding(bottom = 8.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
@@ -39,7 +40,8 @@ internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () ->
             val cellHeight = (maxHeight - 12.dp * (rows - 1)) / rows
             val iconSize = minOf(96.dp, cellHeight - labelHeight - 8.dp).coerceAtLeast(32.dp)
             val capacity = columns * rows
-            val count = (apps.size + capacity) / capacity
+            val total = apps.size + tools.size + if (localHome) 0 else 1
+            val count = (total + capacity - 1) / capacity
             SideEffect { pageCountChanged(count) }
             HorizontalPager(pager, Modifier.fillMaxSize(), pageSpacing = 24.dp) { page ->
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -50,12 +52,21 @@ internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () ->
                                 Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
                                     val app = apps.getOrNull(index)
                                     if (app != null) AppPageItem(app.label, { open(app) }, iconSize, labelLines) {
-                                        PackageIcon(app.component.packageName, Modifier.fillMaxSize(), unmasked = true)
+                                         val accent = LocalAppSettings.current.iconAccents[app.component.packageName]
+                                         if (accent != null) Box(Modifier.fillMaxSize().background(paletteColors(accent, dark = true).primary, CircleShape))
+                                         PackageIcon(app.component.packageName,
+                                             if (accent == null) Modifier.fillMaxSize() else Modifier.align(Alignment.Center).fillMaxSize(.78f), unmasked = true)
                                     }
-                                    else if (index == apps.size) AppPageItem(stringResource(R.string.return_to_car), exit, iconSize, labelLines) {
-                                        CarGlyph(CarSymbol.Car, Modifier.size(iconSize * .5f).align(Alignment.Center),
-                                            MaterialTheme.colorScheme.onPrimaryContainer)
-                                    }
+                                    else {
+                                        val tool = tools.getOrNull(index - apps.size)
+                                        if (tool != null || !localHome && index == apps.size + tools.size) {
+                                            AppPageItem(stringResource(tool?.title ?: R.string.return_to_car),
+                                                { if (tool == null) exit() else openTool(tool) }, iconSize, labelLines) {
+                                                CarGlyph(tool?.icon ?: CarSymbol.Car, Modifier.size(iconSize * .5f).align(Alignment.Center),
+                                                    MaterialTheme.colorScheme.onPrimaryContainer)
+                                            }
+                                        }
+                                     }
                                 }
                             }
                         }

@@ -17,16 +17,24 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import ch.broillet.veloce.R
+import ch.broillet.veloce.VeloceApplication
+import kotlinx.coroutines.flow.MutableStateFlow
 
-internal data class CarKeyboardRequest(val text: String, val hint: String, val change: (String) -> Unit, val submit: (String) -> Unit)
+internal data class CarKeyboardRequest(val text: String, val hint: String, val change: (String) -> Unit,
+    val submit: (String) -> Unit, val submitLabel: Int = R.string.search)
 
 internal val LocalCarKeyboard = staticCompositionLocalOf<(CarKeyboardRequest) -> Unit> { {} }
+
+internal class PassengerInput(val hint: String, initial: String, val submitLabel: Int, val submit: (String) -> Unit) {
+    val text = MutableStateFlow(initial)
+}
 
 @Composable
 internal fun CarKeyboardHost(navigation: CarNavigation, content: @Composable () -> Unit) {
@@ -37,7 +45,7 @@ internal fun CarKeyboardHost(navigation: CarNavigation, content: @Composable () 
         CompositionLocalProvider(LocalCarKeyboard provides { request = it }, content = content)
         request?.let { input ->
             CarOverlay({ request = null }) {
-                key(input) { CarKeyboard(input, { request = null }) }
+                key(input) { CarKeyboard(input, { request = null }, navigation.realCar) }
             }
         }
     }
@@ -53,17 +61,36 @@ internal fun CarOverlay(dismiss: () -> Unit, content: @Composable BoxScope.() ->
 }
 
 @Composable
-private fun CarKeyboard(request: CarKeyboardRequest, close: () -> Unit) {
+private fun CarKeyboard(request: CarKeyboardRequest, close: () -> Unit, realCar: Boolean) {
     var value by remember { mutableStateOf(TextFieldValue(request.text, TextRange(request.text.length))) }
     var upper by remember { mutableStateOf(false) }
     var symbols by remember { mutableStateOf(false) }
     val layout = rememberPhoneKeyboardLayout()
     val focus = remember { FocusRequester() }
+    val app = LocalContext.current.applicationContext as VeloceApplication
+    val passenger = remember(request) { PassengerInput(request.hint, request.text, request.submitLabel) { text ->
+        request.change(text)
+        request.submit(text)
+        close()
+    } }
+    DisposableEffect(app, passenger, realCar) {
+        if (realCar) app.passengerInput.value = passenger
+        onDispose { app.passengerInput.compareAndSet(passenger, null) }
+    }
+    LaunchedEffect(passenger) {
+        passenger.text.collect { text ->
+            if (value.text != text) {
+                value = TextFieldValue(text, TextRange(text.length))
+                request.change(text)
+            }
+        }
+    }
     fun replace(text: String) {
         val start = value.selection.min
         val end = value.selection.max
         val updated = value.text.replaceRange(start, end, text).take(200)
         value = TextFieldValue(updated, TextRange((start + text.length).coerceAtMost(updated.length)))
+        passenger.text.value = updated
         request.change(updated)
     }
     fun erase() {
@@ -112,7 +139,7 @@ private fun CarKeyboard(request: CarKeyboardRequest, close: () -> Unit) {
                     KeyboardKey(if (symbols) "ABC" else "123", { symbols = !symbols }, Modifier.weight(1.3f).height(keyHeight))
                     KeyboardKey(layout.locale.getDisplayLanguage(layout.locale), { replace(" ") }, Modifier.weight(4f).height(keyHeight),
                         label = stringResource(R.string.keyboard_space))
-                    KeyboardKey(stringResource(R.string.search), { request.submit(value.text); close() },
+                    KeyboardKey(stringResource(request.submitLabel), { request.submit(value.text); close() },
                         Modifier.weight(2f).height(keyHeight), selected = true)
                 }
             }

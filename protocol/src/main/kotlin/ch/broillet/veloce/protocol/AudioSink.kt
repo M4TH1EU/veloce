@@ -29,6 +29,7 @@ class AudioSink internal constructor(
     @Volatile var pcmChunkMs = 20
         private set
     val mode: AudioMode get() = checkNotNull(selected)
+    val readyForMedia: Boolean @Synchronized get() = streamId >= 0 && !closed
     @Volatile var streamId: Int = -1
         private set
 

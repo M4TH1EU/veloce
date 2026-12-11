@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "ch.broillet.veloce"
-        minSdk = 34
+        minSdk = 31
         targetSdk = 37
         versionCode = 4
         versionName = "0.4.0-dev"
@@ -71,6 +71,7 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.coroutines.guava)
     implementation(libs.media3.session)
+    implementation(libs.media.compat)
     implementation(libs.palette)
     implementation(libs.yaml)
     debugImplementation(libs.compose.tooling)

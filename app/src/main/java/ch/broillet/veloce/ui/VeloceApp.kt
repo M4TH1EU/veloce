@@ -11,11 +11,16 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import ch.broillet.veloce.HomeModel
 import ch.broillet.veloce.R
+import ch.broillet.veloce.VeloceApplication
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
 private enum class PhonePage { HOME, SETTINGS, PREVIEW }
@@ -33,6 +38,10 @@ fun VeloceApp(model: HomeModel, connectUsb: () -> Unit, connectWireless: () -> U
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val stateHolder = rememberSaveableStateHolder()
+    val app = LocalContext.current.applicationContext as VeloceApplication
+    val passenger by app.passengerInput.collectAsStateWithLifecycle()
+    var typing by remember { mutableStateOf(false) }
+    LaunchedEffect(passenger) { if (passenger == null) typing = false }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         mediaAccess = model.media.hasAccess()
         model.refreshLyricsCache()
@@ -73,8 +82,25 @@ fun VeloceApp(model: HomeModel, connectUsb: () -> Unit, connectWireless: () -> U
                             shareDiagnostics, { previewReturn = PhonePage.SETTINGS; page = PhonePage.PREVIEW }, { setup = true },
                             { message -> scope.launch { snackbar.showSnackbar(message) } }, contentModifier)
                     }
+                    if (passenger != null) {
+                        FilledTonalButton(onClick = { typing = true }, modifier = Modifier.padding(12.dp).align(Alignment.BottomEnd)) {
+                            Text(stringResource(R.string.passenger_typing))
+                        }
+                    }
                 }
             }
         }
+    }
+    val session = passenger
+    if (typing && session != null) {
+        val value by session.text.collectAsStateWithLifecycle()
+        val focus = remember(session) { FocusRequester() }
+        AlertDialog(onDismissRequest = { typing = false }, title = { Text(stringResource(R.string.passenger_typing)) }, text = {
+            OutlinedTextField(value, { session.text.value = it.take(200) }, Modifier.fillMaxWidth().focusRequester(focus),
+                label = { Text(session.hint) }, singleLine = true)
+            LaunchedEffect(session) { focus.requestFocus() }
+        }, confirmButton = {
+            TextButton(onClick = { session.submit(value); typing = false }) { Text(stringResource(session.submitLabel)) }
+        }, dismissButton = { TextButton(onClick = { typing = false }) { Text(stringResource(R.string.cancel)) } })
     }
 }

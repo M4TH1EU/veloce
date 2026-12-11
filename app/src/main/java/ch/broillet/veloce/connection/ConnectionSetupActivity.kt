@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
@@ -69,7 +70,7 @@ class ConnectionSetupActivity : ComponentActivity() {
                     add(Manifest.permission.ACCESS_COARSE_LOCATION)
                     add(Manifest.permission.ACCESS_FINE_LOCATION)
                 }
-                if (connections.forwardAudio.value && !granted(Manifest.permission.RECORD_AUDIO)) add(Manifest.permission.RECORD_AUDIO)
+                if (state.forwarding && !granted(Manifest.permission.RECORD_AUDIO)) add(Manifest.permission.RECORD_AUDIO)
             }
             if (missing.isNotEmpty()) {
                 busy = true
@@ -81,7 +82,7 @@ class ConnectionSetupActivity : ComponentActivity() {
             prepared = true
             startService(Intent(this, ConnectionService::class.java).setAction("prepare").putExtra("session", session))
         }
-        if (!intent.getBooleanExtra("audio", true) || !connections.forwardAudio.value || state.audioCapturing) { finish(); return }
+        if (!intent.getBooleanExtra("audio", true) || !state.forwarding || state.audioCapturing) { finish(); return }
         if (!granted(Manifest.permission.RECORD_AUDIO)) {
             connections.audio("Allow audio recording permission to capture media playback")
             finish()
@@ -91,7 +92,8 @@ class ConnectionSetupActivity : ComponentActivity() {
         busy = true
         try {
             val manager = getSystemService(MediaProjectionManager::class.java)
-            consent.launch(manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay()))
+            consent.launch(if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                else manager.createScreenCaptureIntent())
         } catch (error: Exception) {
             connections.audio("Could not request audio sharing: ${error.message}")
             finish()

@@ -1,7 +1,7 @@
 # Veloce
 ![](branding/feature-graphic-1024x500.png)
 
-An independent Android car-projection client for Android 14+, without Google Play
+An independent Android car-projection client for Android 12+, without Google Play
 services or root. USB and wireless connections share a launcher, AndroidX car-app
 host, media browser, and playback-audio forwarding.
 
@@ -51,20 +51,39 @@ veloce.keyAlias=veloce
 veloce.keyPassword=YOUR_KEY_PASSWORD
 ```
 
-## Limitations
+## In the cockpit
 
-The car-app host supports common list, grid, pane, message, search, tab, and navigation
-templates up to Car App API 7, with fixed night mode. Microphone/assistant input,
-car telemetry, cluster forwarding, notification replies, and read-aloud are absent.
-Hardware requests receive explicit unsupported results.
-Navigation speech and calls are separate from playback capture.
+- **Vehicle data** shows the speed, fuel or charge level, remaining range, and
+  heading that the head unit actually sends. Missing readings show as unavailable.
+  Use **Settings → Car display → Car GPS** to opt in to position data with precise
+  location permission. Day and night mode can follow the car when it sends that signal.
+- **Car display** also has resolution, density, touch, and fit overrides. Projection
+  geometry changes take effect when you reconnect.
+- **Phone** uses Android Telecom and the car’s Bluetooth audio. To answer or make
+  calls from Veloce, choose it as Android’s default phone app. Contacts and call
+  history have separate permissions.
+- **Saved places** accepts places from car apps that provide coordinates. Hosted
+  navigation can send turns to a supported instrument cluster. Cluster maps are an
+  opt-in feature that needs a compatible head unit and a navigation app that declares
+  cluster support.
+- On a tablet or an Android head unit, select Veloce as the Android home app to
+  use the cockpit locally, including its **All apps** screen.
+
+The host negotiates up to Car App API 8 and supports sectioned lists and grids and
+templated media playback. Queue controls, media actions, and notification replies
+appear when the source app exposes them. Veloce is an independent host; app sign-in,
+app allowlists, and head-unit features still affect compatibility.
 
 ## Network use
 
 Veloce downloads the default projection certificate from a pinned aasdk revision on
-GitHub when requested. Artwork may load from URLs supplied by your media app. When
-lyrics are open, track metadata is sent to BetterLyrics, LRCLIB, or KuGou to find a
-match. Connection logs stay on the phone unless you share them.
+GitHub when requested, or fetches a personal identity from an HTTPS address you
+choose. Artwork may load from URLs supplied by your media app. When lyrics are
+open, track metadata is sent to BetterLyrics, LRCLIB, or KuGou to find a match.
+If enabled, online place maps request visible tiles from
+[OpenStreetMap](https://www.openstreetmap.org/copyright). If you choose a weather
+city, [Open-Meteo](https://open-meteo.com/) receives the city search and the
+selected city’s coordinates. Calendar events and connection logs stay on the phone.
 
 ## Project
 

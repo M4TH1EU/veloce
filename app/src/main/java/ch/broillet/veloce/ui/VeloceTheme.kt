@@ -146,9 +146,13 @@ internal fun carColors(base: ColorScheme): ColorScheme {
 }
 
 @Composable
-internal fun CarTheme(settings: AppSettings = LocalAppSettings.current, content: @Composable () -> Unit) {
-    val colors = carColors(paletteColors(settings.palette, dark = true))
+internal fun CarTheme(settings: AppSettings = LocalAppSettings.current, dark: Boolean = true, content: @Composable () -> Unit) {
+    val palette = paletteColors(settings.palette, dark = dark)
+    val colors = if (dark) carColors(palette) else palette
     MaterialExpressiveTheme(colorScheme = colors, typography = carTypography, shapes = veloceShapes) {
-        CompositionLocalProvider(LocalAppSettings provides settings, LocalContentColor provides colors.onSurface, content = content)
+        CompositionLocalProvider(LocalAppSettings provides settings, LocalCarDark provides dark,
+            LocalContentColor provides colors.onSurface, content = content)
     }
 }
+
+internal val LocalCarDark = staticCompositionLocalOf { true }

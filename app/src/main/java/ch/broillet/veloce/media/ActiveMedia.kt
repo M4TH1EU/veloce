@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class MediaArtwork(val uri: Uri? = null, val data: ByteArray? = null, val bitmap: Bitmap? = null, val cacheKey: String? = null)
 data class MediaAction(val id: String, val label: String, val iconResource: Int = 0,
     val iconPackage: String? = null, val iconUri: Uri? = null, val enabled: Boolean = true)
+data class QueueTrack(val id: Long, val title: String, val subtitle: String?, val mediaId: String? = null)
 
 data class NowPlaying(
     val packageName: String,
@@ -37,6 +38,11 @@ data class NowPlaying(
     val advancing: Boolean = playing,
     val mediaId: String? = null,
     val album: String? = null,
+    val queue: List<QueueTrack> = emptyList(),
+    val currentQueueId: Long? = null,
+    val shuffle: Boolean? = null,
+    val repeat: Int? = null,
+    val chapter: Int? = null,
 ) {
     val toggleAction: Long get() {
         val action = if (playing) PlaybackState.ACTION_PAUSE else PlaybackState.ACTION_PLAY
@@ -70,6 +76,7 @@ class ActiveMedia(context: Context) {
     private val callback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
         override fun onPlaybackStateChanged(state: PlaybackState?) = publish()
+        override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) = publish()
         override fun onSessionDestroyed() = refresh()
     }
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { replace(it.orEmpty()) }
@@ -156,6 +163,10 @@ class ActiveMedia(context: Context) {
     fun customAction(id: String, packageName: String?): Boolean = dispatch(packageName) { controller ->
         val action = controller.playbackState?.customActions?.firstOrNull { it.action == id } ?: return false
         controller.transportControls.sendCustomAction(action.action, action.extras ?: Bundle.EMPTY)
+    }
+
+    fun jumpTo(item: QueueTrack, packageName: String?): Boolean = dispatch(packageName) {
+        if (!skipToQueueItem(it, item)) return false
     }
 
     fun setSpeed(speed: Float, packageName: String?): Boolean = dispatch(packageName) { controller ->

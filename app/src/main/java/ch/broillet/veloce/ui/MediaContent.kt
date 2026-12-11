@@ -33,7 +33,7 @@ import ch.broillet.veloce.media.NowPlaying
 @Composable
 fun MediaPlayer(track: NowPlaying?, control: (Long) -> Boolean, modifier: Modifier = Modifier, error: String? = null,
     customAction: (String) -> Boolean = { false }, setSpeed: (Float) -> Boolean = { false }, bitmap: Bitmap? = null,
-    seekTo: (Long) -> Boolean = { false }) {
+    seekTo: (Long) -> Boolean = { false }, shuffle: (() -> Boolean)? = null, repeat: (() -> Boolean)? = null) {
     var failed by remember(track?.packageName) { mutableStateOf(false) }
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val wide = maxWidth >= 520.dp
@@ -58,6 +58,8 @@ fun MediaPlayer(track: NowPlaying?, control: (Long) -> Boolean, modifier: Modifi
                             lineHeight = if (compact) 20.sp else 28.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                    track?.chapter?.let { Text(stringResource(R.string.media_chapter, it), style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary) }
                     if (failed) Text(stringResource(R.string.media_unavailable), color = MaterialTheme.colorScheme.error, maxLines = 1)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
@@ -66,11 +68,23 @@ fun MediaPlayer(track: NowPlaying?, control: (Long) -> Boolean, modifier: Modifi
                         PlaybackTimeline(it, { position -> seekTo(position).also { success -> failed = !success } }, compact)
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
-                        PlaybackControls(it, { failed = !control(it) }, playSize = if (compact) 76.dp else 88.dp)
+                        PlaybackControls(it, { failed = !control(it) }, size = if (compact) 52.dp else 68.dp,
+                            playSize = if (compact) 64.dp else 88.dp)
                     }
                     if (it.hasSecondaryControls()) Box(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp)) {
                         PlayerSecondaryControls(it, { failed = !control(it) }, { failed = !customAction(it) }, { failed = !setSpeed(it) },
                             if (compact) 60.dp else 68.dp)
+                    }
+                    if (it.shuffle != null || it.repeat != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        it.shuffle?.let { enabled ->
+                            if (shuffle != null) GlassIconButton(CarSymbol.Shuffle, stringResource(R.string.shuffle),
+                                { failed = !shuffle() }, selected = enabled, size = 48.dp, iconSize = 24.dp)
+                        }
+                        it.repeat?.let { mode ->
+                            if (repeat != null) FilledTonalButton(onClick = { failed = !repeat() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text(stringResource(when (mode) { 1 -> R.string.repeat_one; 2 -> R.string.repeat_all; else -> R.string.repeat_off }))
+                            }
+                        }
                     }
                 }
             }
@@ -113,7 +127,9 @@ internal fun CompactMediaPlayer(track: NowPlaying?, open: () -> Unit, browse: ()
             val compact = maxHeight < 400.dp
             GlassSurface(Modifier.fillMaxSize().border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = .22f), RoundedCornerShape(28.dp)),
                 opacity = 1f, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                if (LocalAppSettings.current.artworkBackground && artwork != null) AlbumBackdrop(artwork, Modifier.matchParentSize(), radius = 32.dp)
+                if (LocalCarDark.current && LocalAppSettings.current.artworkBackground && artwork != null) {
+                    AlbumBackdrop(artwork, Modifier.matchParentSize(), radius = 32.dp)
+                }
                 Column(Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

@@ -39,6 +39,7 @@ fun MediaLibraryContent(library: MediaLibrary, showPlayer: () -> Unit, modifier:
         if (entry.browsable) library.open(entry) else if (library.play(entry)) showPlayer()
     }
     val play: (MediaEntry) -> Unit = { if (library.play(it)) showPlayer() }
+    var queued by remember(page.folder) { mutableStateOf<String?>(null) }
     Box(modifier) {
         when {
             page.error != null -> Column(Modifier.align(Alignment.Center).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -84,7 +85,8 @@ fun MediaLibraryContent(library: MediaLibrary, showPlayer: () -> Unit, modifier:
                             else if (entry.presentation == MediaPresentation.LIST) MediaTrackRow(entry,
                                 entry.item.mediaMetadata.trackNumber?.takeIf { it > 0 },
                                 library.nowPlaying?.let { it.playing && it.mediaId == entry.id } == true,
-                                { open(entry) }, { play(entry) })
+                                 { open(entry) }, { play(entry) },
+                                 if (entry.playable && library.canPlayNext) ({ if (library.playNext(entry)) queued = entry.title }) else null)
                             else MediaCover(entry, { open(entry) }, { play(entry) })
                         }
                     }
@@ -99,6 +101,11 @@ fun MediaLibraryContent(library: MediaLibrary, showPlayer: () -> Unit, modifier:
         }
         if (page.loading && page.entries.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter))
         library.playbackError?.let { Text(it, Modifier.align(Alignment.BottomCenter), color = MaterialTheme.colorScheme.error, maxLines = 1) }
+        queued?.let { title ->
+            LaunchedEffect(title) { kotlinx.coroutines.delay(2_500); queued = null }
+            AssistChip(onClick = { queued = null }, label = { Text(stringResource(R.string.queued_next, title), maxLines = 1) },
+                modifier = Modifier.align(Alignment.BottomCenter))
+        }
     }
 }
 
@@ -123,7 +130,7 @@ private fun MediaCover(entry: MediaEntry, open: () -> Unit, play: () -> Unit) {
 }
 
 @Composable
-private fun MediaTrackRow(entry: MediaEntry, number: Int?, playing: Boolean, open: () -> Unit, play: () -> Unit) {
+private fun MediaTrackRow(entry: MediaEntry, number: Int?, playing: Boolean, open: () -> Unit, play: () -> Unit, playNext: (() -> Unit)?) {
     GlassSurface(Modifier.fillMaxWidth().heightIn(min = 80.dp), RoundedCornerShape(20.dp), selected = playing,
         onClick = open, enabled = entry.browsable || entry.playable) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -141,6 +148,7 @@ private fun MediaTrackRow(entry: MediaEntry, number: Int?, playing: Boolean, ope
             if (entry.browsable && entry.playable) GlassIconButton(CarSymbol.Play, stringResource(R.string.play), play,
                 size = 68.dp, prominent = true)
             else if (entry.browsable) CarGlyph(CarSymbol.ChevronRight, Modifier.size(28.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            if (playNext != null) TextButton(onClick = playNext, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.play_next)) }
         }
     }
 }

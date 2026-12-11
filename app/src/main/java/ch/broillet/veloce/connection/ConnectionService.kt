@@ -20,11 +20,20 @@ import android.os.Build
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.media.AudioManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.session.MediaSession
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import ch.broillet.veloce.MainActivity
 import ch.broillet.veloce.R
 import ch.broillet.veloce.VeloceApplication
@@ -34,6 +43,7 @@ import ch.broillet.veloce.projection.ProjectedWindow
 import ch.broillet.veloce.projection.CarButtons
 import ch.broillet.veloce.projection.ScreenSpec
 import ch.broillet.veloce.projection.VideoEncoder
+import ch.broillet.veloce.projection.ClusterProjection
 import ch.broillet.veloce.protocol.CarLink
 import ch.broillet.veloce.protocol.CarSession
 import ch.broillet.veloce.protocol.CarSessionEvents
@@ -41,8 +51,14 @@ import ch.broillet.veloce.protocol.DiscoveryIdentity
 import ch.broillet.veloce.protocol.AudioSink
 import ch.broillet.veloce.protocol.Proto
 import ch.broillet.veloce.protocol.VideoMode
+import ch.broillet.veloce.protocol.VehicleData
+import ch.broillet.veloce.protocol.VehicleSensor
+import ch.broillet.veloce.protocol.VideoPreference
+import ch.broillet.veloce.protocol.VideoFrames
+import ch.broillet.veloce.protocol.PhoneStatus
 import ch.broillet.veloce.ui.CarLauncher
 import ch.broillet.veloce.ui.CarNavigation
+import ch.broillet.veloce.ui.CarTool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +70,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.io.IOException
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -67,14 +85,14 @@ class ConnectionService : Service() {
     private val usbDetached = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != UsbManager.ACTION_USB_ACCESSORY_DETACHED) return
-            val accessory = intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java) ?: return
+            val accessory = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java) ?: return
             current?.accessoryDetached(accessory)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-        registerReceiver(usbDetached, IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED), RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, usbDetached, IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED), ContextCompat.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("car_connection", getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW))
     }
@@ -99,12 +117,20 @@ class ConnectionService : Service() {
         }
         if (current?.finished == false) return START_NOT_STICKY
         startForeground(1, notification(getString(R.string.connecting)), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        val usb = intent?.getParcelableExtra("usb", UsbAccessory::class.java)
+        val usb = intent?.let { IntentCompat.getParcelableExtra(it, "usb", UsbAccessory::class.java) }
         val address = intent?.getStringExtra("wireless")
         if (usb == null && address == null) { stopSelf(); return START_NOT_STICKY }
+        val options = app.connections.options.value
+        if ((usb != null && !options.cable) || (usb == null && !options.wireless) || app.connections.state.value.preparing) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val attempt = Attempt(usb, address)
+        if (!app.connections.begin(attempt.id, usb, address)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         current = attempt
-        app.connections.begin(attempt.id)
         attempt.prepare()
         requestSetup(attempt.id, audio = false)
         scope.launch {
@@ -121,7 +147,7 @@ class ConnectionService : Service() {
 
     private fun notification(detail: String, sharing: Boolean = app.connections.state.value.audioCapturing): Notification {
         val state = app.connections.state.value
-        val target = state.audioRequest?.takeIf { !sharing && app.connections.forwardAudio.value }
+        val target = state.audioRequest?.takeIf { !sharing && state.forwarding }
             ?.let { ConnectionSetupActivity.intent(this, it) } ?: Intent(this, MainActivity::class.java)
         val open = PendingIntent.getActivity(this, 0, target, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this, 1, Intent(this, ConnectionService::class.java).setAction("disconnect"), PendingIntent.FLAG_IMMUTABLE)
@@ -159,10 +185,22 @@ class ConnectionService : Service() {
         @Volatile private var progress = SystemClock.elapsedRealtime()
         private var window: ProjectedWindow? = null
         @Volatile private var renderJob: Job? = null
-        private val navigation = CarNavigation()
+        private val navigation = CarNavigation(realCar = true)
+        private val clusterProjection = ClusterProjection(this@ConnectionService, scope, navigation) {
+            runCatching { session?.wantClusterVideo(false) }
+        }
+        private var clusterDisplayMode: VideoMode? = null
+        private var clusterDisplayFrames: VideoFrames? = null
+        private val displaySettings = app.settings.state.value.carDisplay
+        private var autoplayAttempted = false
+        private var autoplayFocusRequested = false
+        private var captureReady = false
+        @Volatile private var carBluetooth: String? = address
+        private var autoplayWatch: Job? = null
+        private var audioDeviceWatcher: AudioDeviceCallback? = null
         private val buttons = CarButtons({ code -> navigation.mediaKey?.invoke(code) ?: app.media.key(code) }, {
             app.connections.log("Assistant button received (not implemented)")
-        })
+        }, call = ::callKey, rotary = { navigation.rotary?.invoke(it) == true })
         val id = UUID.randomUUID().toString()
         private var audioSink: AudioSink? = null
         private var capture: PlaybackCapture? = null
@@ -213,12 +251,51 @@ class ConnectionService : Service() {
                     val opened = usbConnector?.open() ?: checkNotNull(wireless).open()
                     link = opened
                     if (closed.get()) { opened.close(); return@withContext }
-                    val active = CarSession(opened, tls, this@Attempt, app.connections.forwardAudio.value,
+                    val forwarding = app.connections.state.value.forwarding
+                    val active = CarSession(opened, tls, this@Attempt, forwarding,
                         discoveryIdentity = if (fullDiscovery) discoveryIdentity() else null,
                         recoverStaleCable = usbConnector != null,
-                        pauseVideoOnFocusLoss = { videoCompatibilityKey?.let { compatibility.getBoolean("pause_video.$it", false) } == true })
+                        pauseVideoOnFocusLoss = { videoCompatibilityKey?.let { compatibility.getBoolean("pause_video.$it", false) } == true },
+                        allowVehicleLocation = ::vehicleLocationEnabled, videoPreference = displaySettings.quality)
                     session = active
-                    app.connections.audio(if (app.connections.forwardAudio.value) "Negotiating car audio" else "Bluetooth audio · select the real car in Android's media output settings", request = null, capturing = false)
+                    phoneJob = scope.launch(Dispatchers.IO) {
+                        combine(app.calls.active, app.calls.muted) { calls, muted ->
+                            calls.map { call ->
+                                val state = when {
+                                    call.ringing -> 4
+                                    call.state == android.telecom.Call.STATE_HOLDING -> 2
+                                    muted && call.state == android.telecom.Call.STATE_ACTIVE -> 6
+                                    call.state == android.telecom.Call.STATE_ACTIVE -> 1
+                                    else -> 0
+                                }
+                                PhoneStatus(state, if (call.connectedAt > 0) (System.currentTimeMillis() - call.connectedAt).coerceAtLeast(0) / 1_000
+                                    else 0, call.number, call.name)
+                            }
+                        }.collect { calls -> runCatching { active.updatePhoneStatus(calls) } }
+                    }
+                    clusterJob = scope.launch(Dispatchers.IO) {
+                        combine(navigation.clusterTurn, app.notifications.navigation, app.settings.state) { turn, notice, settings ->
+                            turn ?: notice?.takeIf { settings.phoneNavigation && it.title.isNotBlank() }?.let {
+                                ch.broillet.veloce.protocol.ClusterTurn(it.title, it.text)
+                            }
+                        }.distinctUntilChanged().collect { turn ->
+                            runCatching { active.updateCluster(turn) }.onFailure { app.connections.log("Could not publish a cluster update") }
+                        }
+                    }
+                    clusterMapJob = scope.launch {
+                        combine(navigation.clusterApp, app.settings.state) { map, settings -> map.takeIf { settings.clusterMaps } }
+                            .distinctUntilChanged().collect { map ->
+                                val frames = clusterDisplayFrames
+                                if (frames != null && map != null) clusterProjection.display(clusterDisplayMode, frames, map)
+                                if (map == null) {
+                                    clusterDisplayMode = null
+                                    clusterDisplayFrames = null
+                                    clusterProjection.close()
+                                }
+                                withContext(Dispatchers.IO) { runCatching { active.wantClusterVideo(map != null) } }
+                            }
+                    }
+                    app.connections.audio(if (forwarding) "Negotiating car audio" else "Bluetooth audio · select the real car in Android's media output settings", request = null, capturing = false)
                     if (closed.get()) { active.close(); return@withContext }
                     scope.launch {
                         while (isActive && !closed.get() && !startedVideo) {
@@ -252,7 +329,18 @@ class ConnectionService : Service() {
 
         override fun diagnostic(detail: String) = app.connections.log(detail)
 
+        override fun carBluetoothAddress(address: String) { carBluetooth = address }
+
+        private fun vehicleLocationEnabled() = app.settings.state.value.vehicleGps &&
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        override fun vehicleData(data: VehicleData) {
+            navigation.vehicle.value = if (vehicleLocationEnabled()) data else
+                data.copy(supported = data.supported - VehicleSensor.LOCATION, location = null)
+        }
+
         override fun headUnit(make: String, model: String, year: String, headUnitModel: String) {
+            navigation.carModel.value = listOf(make, model, year)
             if (make.isBlank() && model.isBlank() && headUnitModel.isBlank()) return
             val description = listOf(make, model, year, headUnitModel).filter { it.isNotBlank() }.joinToString(" · ")
             if (videoCompatibilityKey == null) videoCompatibilityKey = fingerprint(description)
@@ -317,6 +405,7 @@ class ConnectionService : Service() {
                 1, 2, 6 -> {
                     interruptedMedia?.let(app.media::resumeAfterCarInterruption)
                     interruptedMedia = null
+                    maybeAutoplay()
                 }
             }
             app.connections.audio(when (state) {
@@ -337,14 +426,20 @@ class ConnectionService : Service() {
         fun startAudio(intent: Intent) {
             if (closed.get() || intent.getStringExtra("session") != id || capture != null) return
             val sink = audioSink ?: return
-            val result = intent.getParcelableExtra("consent", Intent::class.java) ?: return
+            val result = IntentCompat.getParcelableExtra(intent, "consent", Intent::class.java) ?: return
             val generation = ++audioGeneration
             try {
                 foreground("Sharing audio with the car", sharing = true)
                 val sharing = PlaybackCapture(this@ConnectionService, sink,
                     { detail -> scope.launch { if (!closed.get() && audioGeneration == generation && capture != null) app.connections.audio(detail) } },
                     app.connections::log,
-                    { owner, detail -> scope.launch { if (capture === owner) { stopAudio(); app.connections.audio(detail) } } })
+                    { owner, detail -> scope.launch { if (capture === owner) { stopAudio(); app.connections.audio(detail) } } },
+                    ready = { scope.launch {
+                        if (!closed.get() && audioGeneration == generation && capture != null) {
+                            captureReady = true
+                            maybeAutoplay()
+                        }
+                    } })
                 capture = sharing
                 app.connections.audio("Starting playback capture", capturing = true)
                 sharing.start(intent.getIntExtra("result", 0), result)
@@ -364,6 +459,8 @@ class ConnectionService : Service() {
 
         fun stopAudio() {
             audioGeneration++
+            captureReady = false
+            autoplayFocusRequested = false
             mediaWatch?.cancel()
             mediaWatch = null
             interruptedMedia = null
@@ -393,10 +490,13 @@ class ConnectionService : Service() {
                 var unowned: VideoEncoder? = null
                 try {
                     status("Preparing ${mode.width} × ${mode.height} car launcher")
-                    val apps = CarApps(this@ConnectionService).discover()
+                    val catalog = CarApps(this@ConnectionService)
+                    val apps = kotlinx.coroutines.flow.MutableStateFlow(catalog.discover(
+                        app.media.tracks.value.map { it.packageName }.toSet(), app.settings.state.value.manualApps))
                     withContext(Dispatchers.IO) {
                         unowned = VideoEncoder(mode, address != null, checkNotNull(session), ::failure,
-                            { scope.launch { if (!closed.get() && navigation.projected) window?.redraw() } })
+                            { scope.launch { if (!closed.get() && navigation.projected) window?.redraw() } },
+                            lowLoad = displaySettings.quality == VideoPreference.LOW_LOAD)
                     }
                     if (closed.get()) return@launch
                     val prepared = checkNotNull(unowned)
@@ -412,15 +512,21 @@ class ConnectionService : Service() {
                         listener.onThermalStatusChanged(power.currentThermalStatus)
                     }
                     app.connections.log("Video encoder: ${prepared.description}; density=${mode.density}, crop=${mode.cropX}x${mode.cropY}")
-                    val spec = ScreenSpec(mode.width, mode.height, mode.density, mode.cropX, mode.cropY,
-                        mode.touchWidth, mode.touchHeight, mode.insets, mode.pixelAspectE4, mode.fps)
+                    val spec = displaySettings.screen(mode)
                     window = ProjectedWindow(this@ConnectionService, prepared.surface, spec,
                         { navigation.back(::exit) }, navigation::home, buttons) { screen ->
-                        CarLauncher(screen, apps, navigation, app.media, ::exit)
+                         val entries by apps.collectAsStateWithLifecycle()
+                         CarLauncher(screen, entries, navigation, app.media, ::exit)
+                    }
+                    catalogJob = scope.launch {
+                        combine(app.media.tracks, app.settings.state) { tracks, settings ->
+                            tracks.map { it.packageName }.toSet() to settings.manualApps
+                        }.distinctUntilChanged().collect { (packages, registered) -> apps.value = catalog.discover(packages, registered) }
                     }
                     prepared.start()
                     startedVideo = true
                     app.connections.projecting()
+                    watchAutoplay()
                     if (address != null) driveHeartbeat = scope.launch {
                         while (isActive && !closed.get()) {
                             app.wirelessAuto.rememberDrive(address)
@@ -445,9 +551,31 @@ class ConnectionService : Service() {
             }
         }
 
+        private var catalogJob: Job? = null
+        private var clusterJob: Job? = null
+        private var clusterMapJob: Job? = null
+        private var phoneJob: Job? = null
+
+        override fun phoneButton() { scope.launch { if (!closed.get()) callKey(KeyEvent.KEYCODE_CALL) } }
+
+        override fun clusterDisplay(mode: VideoMode?, frames: VideoFrames) { scope.launch {
+            if (closed.get()) return@launch
+            clusterDisplayMode = mode
+            clusterDisplayFrames = frames.takeIf { mode != null }
+            clusterProjection.display(mode, frames, navigation.clusterApp.value.takeIf { app.settings.state.value.clusterMaps })
+        } }
+
+        private fun callKey(code: Int) {
+            if (code == KeyEvent.KEYCODE_ENDCALL) app.calls.end()
+            else if (!app.calls.answer() && app.calls.active.value.isEmpty() && navigation.projected) {
+                navigation.home()
+                navigation.tool = CarTool.CALLS
+            }
+        }
+
         override fun videoRefresh(mode: VideoMode) { scope.launch {
             if (closed.get()) return@launch
-            window?.updateInsets(mode.insets, mode.touchWidth, mode.touchHeight)
+            window?.updateScreen(displaySettings.screen(mode))
             encoder?.keyFrame()
             window?.redraw()
         } }
@@ -490,6 +618,14 @@ class ConnectionService : Service() {
             buttons.cancel()
             app.connections.audio("Audio disconnected", request = null, capturing = false)
             renderJob?.cancel()
+            autoplayWatch?.cancel()
+            audioDeviceWatcher?.let { getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(it) }
+            audioDeviceWatcher = null
+            catalogJob?.cancel()
+            clusterJob?.cancel()
+            clusterMapJob?.cancel()
+            phoneJob?.cancel()
+            clusterProjection.close()
             session?.close()
             runCatching { link?.close() }
             usbConnector?.close()
@@ -506,6 +642,50 @@ class ConnectionService : Service() {
             if (compatibility.getBoolean("pause_video.$key", false)) return
             compatibility.edit().putBoolean("pause_video.$key", true).apply()
             app.connections.log("Car ended projection just after video resumed; next drive will keep the video stream open across focus changes")
+        }
+
+        private fun watchAutoplay() {
+            if (!app.settings.state.value.autoplay) return
+            autoplayWatch = scope.launch { app.media.nowPlaying.collect { maybeAutoplay() } }
+            if (!app.connections.state.value.forwarding) {
+                val callback = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) = maybeAutoplay()
+                }
+                getSystemService(AudioManager::class.java).registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+                audioDeviceWatcher = callback
+            }
+        }
+
+        private fun maybeAutoplay() {
+            if (closed.get() || autoplayAttempted || !startedVideo || !app.settings.state.value.autoplay ||
+                app.calls.active.value.isNotEmpty()) return
+            val active = app.media.nowPlaying.value ?: return
+            if (active.playing) { autoplayAttempted = true; return }
+            val playAction = android.media.session.PlaybackState.ACTION_PLAY
+            if (!active.supports(playAction)) return
+            if (app.connections.state.value.forwarding) {
+                val sink = audioSink ?: return
+                if (!captureReady) return
+                if (!sink.readyForMedia) {
+                    if (!autoplayFocusRequested) {
+                        autoplayFocusRequested = true
+                        runCatching { sink.playing(true) }.onFailure { app.connections.log("Could not request audio focus for autoplay") }
+                    }
+                    return
+                }
+            } else if (!carIsMediaOutput()) return
+            autoplayAttempted = true
+            if (!app.media.control(playAction, active.packageName) && autoplayFocusRequested) runCatching { audioSink?.playing(false) }
+        }
+
+        private fun carIsMediaOutput(): Boolean {
+            val address = carBluetooth ?: return false
+            if (Build.VERSION.SDK_INT < 33) return false
+            val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+            return getSystemService(AudioManager::class.java).getAudioDevicesForAttributes(attributes).any { device ->
+                device.address.equals(address, true) && device.type in setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER)
+            }
         }
 
         private fun pauseAtEndOfDrive() {

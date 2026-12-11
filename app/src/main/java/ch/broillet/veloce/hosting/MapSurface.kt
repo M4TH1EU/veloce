@@ -15,18 +15,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import ch.broillet.veloce.ui.LocalAppSettings
 
 internal class MapScene {
     var visibleInsets by mutableStateOf(PaddingValues(0.dp))
     var stableInsets by mutableStateOf(PaddingValues(0.dp))
     var panStart: () -> Unit = {}
     var panEnd: () -> Unit = {}
+    var rotary by mutableStateOf<((Int) -> Boolean)?>(null)
 }
 
 @Composable
@@ -44,6 +47,8 @@ internal fun MapSurface(host: CarAppHost, modifier: Modifier, visibleInsets: Pad
     val beginPan by rememberUpdatedState(onPanStart)
     val endPan by rememberUpdatedState(onPanEnd)
     val blurRadius = with(density) { 28.dp.toPx() }
+    val mapDensity = LocalAppSettings.current.carDisplay.mapDensity
+    key(mapDensity) {
     AndroidView(modifier = modifier, factory = { context ->
         object : TextureView(context), TextureView.SurfaceTextureListener {
             private var target: SurfaceContainer? = null
@@ -128,11 +133,13 @@ internal fun MapSurface(host: CarAppHost, modifier: Modifier, visibleInsets: Pad
             private fun publish(texture: SurfaceTexture, width: Int, height: Int) {
                 texture.setDefaultBufferSize(width, height)
                 publishArea(width, height)
-                target = SurfaceContainer(Surface(texture), width, height, resources.displayMetrics.densityDpi).also(host::surfaceAvailable)
+                target = SurfaceContainer(Surface(texture), width, height,
+                    mapDensity.takeIf { it in 60..480 } ?: resources.displayMetrics.densityDpi).also(host::surfaceAvailable)
             }
             override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
             override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean { release(); return true }
             fun release() { target?.let(host::surfaceDestroyed); target = null }
         }
     }, update = { it.updateInsets(insets, stable); it.presentation(blurred, interactive) }, onRelease = { it.release() })
+    }
 }

@@ -1,6 +1,7 @@
 package ch.broillet.veloce
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import ch.broillet.veloce.apps.CarApp
@@ -9,6 +10,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,6 +35,15 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
     val clearingLyrics = clearingCache.asStateFlow()
     private var refreshJob: Job? = null
     private var identityJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            combine(media.tracks, settings.state) { tracks, state -> tracks.map { it.packageName }.toSet() to state.manualApps }
+                .distinctUntilChanged().collect { refresh() }
+        }
+    }
+
+    fun installedPackages() = catalog.installedPackages()
 
     fun refreshLyricsCache() {
         viewModelScope.launch { cacheInfo.value = withContext(Dispatchers.IO) { app.lyrics.cacheInfo() } }
@@ -58,8 +70,24 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun prepareIdentity() {
+        changeIdentity(connections::prepare)
+    }
+
+    fun importIdentity(document: Uri, password: CharArray) = changeIdentity {
+        try { connections.importIdentity(document, password) } finally { password.fill('\u0000') }
+    }
+
+    fun importIdentity(url: String, password: CharArray) = changeIdentity {
+        try { connections.importIdentity(url, password) } finally { password.fill('\u0000') }
+    }
+
+    fun importIdentity(certificate: Uri, key: Uri) = changeIdentity { connections.importIdentity(certificate, key) }
+
+    fun removeIdentity() = changeIdentity(connections::removeIdentity)
+
+    private fun changeIdentity(action: () -> Unit) {
         if (identityJob?.isActive == true) return
-        identityJob = viewModelScope.launch(Dispatchers.IO) { connections.prepare() }
+        identityJob = viewModelScope.launch(Dispatchers.IO) { action() }
     }
 
     fun refresh() {
@@ -67,7 +95,7 @@ class HomeModel(application: Application) : AndroidViewModel(application) {
         refreshJob = viewModelScope.launch {
             discovering.value = true
             try {
-                catalogApps.value = catalog.discover()
+                catalogApps.value = catalog.discover(media.tracks.value.map { it.packageName }.toSet(), settings.state.value.manualApps)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {

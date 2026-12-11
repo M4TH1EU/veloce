@@ -7,6 +7,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.Build
 import java.io.Closeable
 
 internal class AudioRoutes(context: Context, private val publish: (String) -> Unit) : Closeable {
@@ -22,8 +23,10 @@ internal class AudioRoutes(context: Context, private val publish: (String) -> Un
     }
 
     fun refresh() {
-        val devices = manager.getAudioDevicesForAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
-        publish("Android media route: " + devices.joinToString { "${it.productName} (${when (it.type) {
+        val modern = Build.VERSION.SDK_INT >= 33
+        val devices = if (Build.VERSION.SDK_INT >= 33) manager.getAudioDevicesForAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+            else manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        publish((if (modern) "Android media route: " else "Available audio outputs: ") + devices.joinToString { "${it.productName} (${when (it.type) {
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth media"
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth hands-free"
             AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE"

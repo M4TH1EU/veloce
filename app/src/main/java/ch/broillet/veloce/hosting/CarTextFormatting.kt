@@ -35,3 +35,9 @@ internal fun Distance?.distance(): String {
     }
     return String.format(Locale.getDefault(), if (displayDistance % 1.0 == 0.0) "%.0f %s" else "%.1f %s", displayDistance, unit)
 }
+
+internal fun CarText.isPlaceTag(): Boolean {
+    val text = toCharSequence()
+    if (text is Spanned && text.getSpans(0, text.length, DistanceSpan::class.java).isNotEmpty()) return text.length <= 28
+    return text.toString().trim().lowercase(Locale.ROOT) in setOf("open", "open now", "closed", "closed now", "ouvert", "fermé")
+}

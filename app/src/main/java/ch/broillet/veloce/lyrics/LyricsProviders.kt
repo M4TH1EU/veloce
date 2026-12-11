@@ -1,5 +1,7 @@
 package ch.broillet.veloce.lyrics
 
+import ch.broillet.veloce.io.readAtMost
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
@@ -45,7 +47,7 @@ internal class NetworkLyricsHttp : LyricsHttp {
                         host.blockedUntil = System.currentTimeMillis() + wait.coerceAtLeast(1_000) + 200
                     }
                     if (code != 200) null else connection.inputStream.use { input ->
-                        val bytes = input.readNBytes(1_048_577)
+                         val bytes = input.readAtMost(1_048_577)
                         check(bytes.size <= 1_048_576) { "Lyrics response too large" }
                         String(bytes, StandardCharsets.UTF_8)
                     }
@@ -56,7 +58,7 @@ internal class NetworkLyricsHttp : LyricsHttp {
 }
 
 private fun endpoint(base: String, parameters: Map<String, String>): String = base + "?" + parameters.entries.joinToString("&") {
-    "${URLEncoder.encode(it.key, StandardCharsets.UTF_8)}=${URLEncoder.encode(it.value, StandardCharsets.UTF_8)}"
+    "${URLEncoder.encode(it.key, StandardCharsets.UTF_8.name())}=${URLEncoder.encode(it.value, StandardCharsets.UTF_8.name())}"
 }
 
 internal class BetterLyricsProvider(private val http: LyricsHttp) : LyricsProvider {

@@ -1,5 +1,7 @@
 package ch.broillet.veloce.ui
 
+import ch.broillet.veloce.io.readAtMost
+
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap
 import android.graphics.drawable.Icon
@@ -60,11 +62,11 @@ internal fun rememberArtwork(artwork: MediaArtwork?): Bitmap? {
                 val limit = 2 * 1024 * 1024
                 val bytes = artwork.data ?: artwork.uri?.let { uri ->
                     when (uri.scheme) {
-                        "content", "android.resource" -> context.contentResolver.openInputStream(uri)?.use { it.readNBytes(limit + 1) }
+                         "content", "android.resource" -> context.contentResolver.openInputStream(uri)?.use { it.readAtMost(limit + 1) }
                         "https", "http" -> (URI(uri.toString()).toURL().openConnection() as HttpURLConnection).run {
                             connectTimeout = 5_000
                             readTimeout = 5_000
-                            try { inputStream.use { it.readNBytes(limit + 1) } } finally { disconnect() }
+                             try { inputStream.use { it.readAtMost(limit + 1) } } finally { disconnect() }
                         }
                         else -> null
                     }

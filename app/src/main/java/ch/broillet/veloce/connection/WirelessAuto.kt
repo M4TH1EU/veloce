@@ -12,78 +12,108 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.edit
+import androidx.annotation.RequiresApi
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 
 class WirelessAuto(private val context: Context, private val connections: Connections) {
     private val preferences = context.getSharedPreferences("wireless_auto", Context.MODE_PRIVATE)
-    private val mutable = MutableStateFlow(preferences.getBoolean("enabled", false))
+    private val approved = MutableStateFlow(preferences.getStringSet("cars", null)?.toSet() ?: if (preferences.getBoolean("enabled", false)) {
+        setOfNotNull(preferences.getString("address", null) ?: connections.lastWireless)
+    } else emptySet())
+    val cars = approved.asStateFlow()
+    private val mutable = MutableStateFlow(approved.value.isNotEmpty())
     val enabled = mutable.asStateFlow()
     private val manager get() = context.getSystemService(CompanionDeviceManager::class.java)
-    private var lastAttempt: Long? = null
+    private val lastAttempt = mutableMapOf<String, Long>()
     private var liveAddress: String? = null
-    private val address get() = preferences.getString("address", null) ?: connections.lastWireless
+
+    private fun save(cars: Set<String>) {
+        val canonical = cars.mapTo(mutableSetOf()) { it.uppercase(Locale.ROOT) }
+        preferences.edit { putStringSet("cars", canonical); remove("address"); remove("enabled") }
+        approved.value = canonical
+        mutable.value = canonical.isNotEmpty()
+    }
 
     fun restore() {
         if (!enabled.value) return
         try {
-            val association = manager.myAssociations.firstOrNull { it.deviceMacAddress?.toString().equals(address, true) }
-            if (association == null) {
-                preferences.edit { putBoolean("enabled", false) }
-                mutable.value = false
-                connections.log("Wireless auto-connect needs to be paired again")
-            } else {
-                preferences.edit { putString("address", checkNotNull(association.deviceMacAddress).toString()) }
-                observe(association)
+            val active = associations().mapNotNull { (address, id) ->
+                address.takeIf { it in approved.value }?.also { observe(address, id) }
             }
+            if (active.size != approved.value.size) connections.log("A saved car needs companion approval again")
+            save(active.toSet())
         } catch (error: Exception) { connections.log("Could not restore wireless auto-connect: ${error.message}") }
     }
 
-    fun enable(approve: (IntentSender) -> Unit) {
-        val address = connections.lastWireless ?: return
+    @Suppress("DEPRECATION")
+    fun enable(address: String, approve: (IntentSender) -> Unit) {
         try {
             check(context.packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)) { "Companion device setup is unavailable" }
-            val existing = manager.myAssociations.firstOrNull { it.deviceMacAddress?.toString().equals(address, true) }
-            if (existing != null) { associated(existing); return }
+            val canonical = address.uppercase(Locale.ROOT)
+            val existing = associations()
+            if (canonical in existing) { associated(canonical); return }
             val request = AssociationRequest.Builder().setSingleDevice(true)
                 .addDeviceFilter(BluetoothDeviceFilter.Builder().setAddress(address).build()).build()
-            manager.associate(request, context.mainExecutor, object : CompanionDeviceManager.Callback() {
-                override fun onAssociationPending(sender: IntentSender) = approve(sender)
-                override fun onAssociationCreated(info: AssociationInfo) = associated(info)
+            if (Build.VERSION.SDK_INT >= 33) requestAssociation(request, approve)
+            else manager.associate(request, object : CompanionDeviceManager.Callback() {
+                override fun onDeviceFound(chooserLauncher: IntentSender) = approve(chooserLauncher)
                 override fun onFailure(error: CharSequence?) { connections.log("Wireless auto-connect setup: $error") }
-            })
+            }, Handler(Looper.getMainLooper()))
         } catch (error: Exception) { connections.log("Wireless auto-connect setup failed: ${error.message}") }
     }
 
-    @Suppress("DEPRECATION")
-    fun associated(info: AssociationInfo) {
-        if (!info.deviceMacAddress?.toString().equals(connections.lastWireless, true)) return
+    @RequiresApi(33)
+    private fun requestAssociation(request: AssociationRequest, approve: (IntentSender) -> Unit) {
+        manager.associate(request, context.mainExecutor, object : CompanionDeviceManager.Callback() {
+            override fun onAssociationPending(sender: IntentSender) = approve(sender)
+            override fun onAssociationCreated(info: AssociationInfo) {
+                info.deviceMacAddress?.toString()?.let(::associated)
+            }
+            override fun onFailure(error: CharSequence?) { connections.log("Wireless auto-connect setup: $error") }
+        })
+    }
+
+    fun associated(address: String) {
+        val canonical = address.uppercase(Locale.ROOT)
         try {
-            preferences.edit { putString("address", checkNotNull(info.deviceMacAddress).toString()) }
-            observe(info)
-            preferences.edit { putBoolean("enabled", true) }
-            mutable.value = true
+            if (canonical in approved.value) return
+            val available = associations()
+            if (canonical !in available) return
+            observe(canonical, available[canonical])
+            save(approved.value + canonical)
         } catch (error: Exception) { connections.log("Could not observe the wireless device: ${error.message}") }
     }
 
     @Suppress("DEPRECATION")
-    private fun observe(info: AssociationInfo) {
+    private fun associations(): Map<String, Int?> = if (Build.VERSION.SDK_INT >= 33) {
+        manager.myAssociations.mapNotNull { info -> info.deviceMacAddress?.toString()?.uppercase(Locale.ROOT)?.let { it to info.id } }.toMap()
+    } else manager.associations.associate { it.uppercase(Locale.ROOT) to null }
+
+    @Suppress("DEPRECATION")
+    private fun observe(address: String, id: Int?) {
         if (Build.VERSION.SDK_INT >= 36) manager.startObservingDevicePresence(
-            ObservingDevicePresenceRequest.Builder().setAssociationId(info.id).build())
-        else manager.startObservingDevicePresence(checkNotNull(info.deviceMacAddress).toString())
+            ObservingDevicePresenceRequest.Builder().setAssociationId(checkNotNull(id)).build())
+        else manager.startObservingDevicePresence(address)
     }
 
-    fun disable() {
-        preferences.edit { putBoolean("enabled", false) }
-        liveAddress = null
-        clearDriveRecord()
-        mutable.value = false
-        lastAttempt = null
-        manager.myAssociations.forEach { info -> runCatching { manager.disassociate(info.id) } }
+    @Suppress("DEPRECATION")
+    fun disable(address: String) {
+        val canonical = address.uppercase(Locale.ROOT)
+        save(approved.value - canonical)
+        forgetDrive(canonical)
+        lastAttempt.remove(canonical)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) associations()[canonical]?.let { manager.disassociate(it) }
+            else manager.disassociate(canonical)
+        }.onFailure { connections.log("Could not remove companion approval") }
     }
 
     fun rememberDrive(address: String) {
-        if (!enabled.value || !address.equals(this.address, true)) return
+        if (address.uppercase(Locale.ROOT) !in approved.value) return
         liveAddress = address
         preferences.edit {
             putString("live_address", address)
@@ -104,8 +134,8 @@ class WirelessAuto(private val context: Context, private val connections: Connec
         val age = SystemClock.elapsedRealtime() - preferences.getLong("live_at", -90_001)
         val sameBoot = preferences.getInt("live_boot", -1) == bootCount()
         clearDriveRecord()
-        if (!sameBoot || age !in 0..90_000 || !previous.equals(address, true)) return
-        if (runCatching { manager.myAssociations.none { it.deviceMacAddress?.toString().equals(previous, true) } }.getOrDefault(true)) return
+        if (!sameBoot || age !in 0..90_000 || previous.uppercase(Locale.ROOT) !in approved.value) return
+        if (runCatching { previous.uppercase(Locale.ROOT) !in associations() }.getOrDefault(true)) return
         connections.log("Recovering a recently interrupted wireless projection")
         appeared(previous)
     }
@@ -117,12 +147,21 @@ class WirelessAuto(private val context: Context, private val connections: Connec
     private fun bootCount() = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     fun appeared(address: String) {
-        if (!enabled.value || !address.equals(this.address, true) || connections.state.value.active) return
+        val canonical = address.uppercase(Locale.ROOT)
+        if (canonical !in approved.value || !connections.options.value.wireless || connections.state.value.active) return
         val now = SystemClock.elapsedRealtime()
-        if (lastAttempt?.let { now - it < 10_000 } == true) return
-        lastAttempt = now
-        connections.log("Saved car detected · starting wireless automatically")
-        runCatching { connections.wireless(address) }
+        if (lastAttempt[canonical]?.let { now - it < 10_000 } == true) return
+        lastAttempt[canonical] = now
+        runCatching {
+            val cable = connections.preferredCable()
+            if (cable != null) {
+                connections.log("Cable available · using preferred connection")
+                connections.usb(cable)
+            } else {
+                connections.log("Saved car detected · starting wireless automatically")
+                connections.wireless(canonical)
+            }
+        }
             .onFailure { connections.log("Could not start wireless automatically: ${it.message}") }
     }
 }

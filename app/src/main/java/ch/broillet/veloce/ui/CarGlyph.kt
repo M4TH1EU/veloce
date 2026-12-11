@@ -9,6 +9,7 @@ import androidx.compose.ui.res.painterResource
 import ch.broillet.veloce.R
 
 internal enum class CarSymbol(@param:DrawableRes val icon: Int) {
+    Phone(R.drawable.ic_rounded_phone),
     Home(R.drawable.ic_rounded_home),
     Navigation(R.drawable.ic_rounded_navigation),
     SplitScreen(R.drawable.ic_rounded_split_screen),

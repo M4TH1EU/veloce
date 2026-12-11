@@ -3,6 +3,7 @@
 package ch.broillet.veloce.hosting
 
 import androidx.car.app.model.*
+import androidx.car.app.media.model.MediaPlaybackTemplate
 import androidx.car.app.model.signin.SignInTemplate
 import androidx.car.app.navigation.model.*
 import androidx.compose.foundation.layout.RowScope
@@ -18,6 +19,8 @@ import ch.broillet.veloce.ui.GlassIconButton
 internal fun Template?.pageHeader(): Header? = when (this) {
     is ListTemplate -> header
     is GridTemplate -> header
+    is SectionedItemTemplate -> header
+    is MediaPlaybackTemplate -> header
     is PaneTemplate -> header
     is MessageTemplate -> header
     is MapTemplate -> header

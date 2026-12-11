@@ -1,7 +1,7 @@
 package ch.broillet.veloce.hosting
 
 internal object HostApi {
-    const val MAX_LEVEL = 7
+    const val MAX_LEVEL = 8
 
     fun negotiate(minimum: Int, latest: Int): Int {
         require(minimum >= 1 && latest >= minimum) { "Invalid app API range $minimum–$latest" }

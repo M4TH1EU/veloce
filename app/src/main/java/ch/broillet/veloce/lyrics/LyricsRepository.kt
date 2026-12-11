@@ -2,8 +2,11 @@ package ch.broillet.veloce.lyrics
 
 import android.content.Context
 import android.util.LruCache
+import androidx.core.content.edit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import java.io.File
@@ -11,17 +14,31 @@ import java.io.File
 data class LyricsState(val document: LyricsDocument? = null, val loading: Boolean = true)
 
 class LyricsRepository internal constructor(private val cache: LyricsCache, private val providers: List<LyricsProvider>,
-    private val clock: () -> Long = System::currentTimeMillis) {
-    constructor(context: Context) : this(LyricsCache(File(context.cacheDir, "lyrics-v1")), NetworkLyricsHttp().let {
-        listOf(BetterLyricsProvider(it), LrclibProvider(it), KugouProvider(it))
-    })
+    private val storePersistence: ((Boolean) -> Unit)? = null,
+    keepOnDisk: Boolean = true, private val clock: () -> Long = System::currentTimeMillis) {
+    private constructor(context: Context, preferences: android.content.SharedPreferences) : this(
+        LyricsCache(File(context.cacheDir, "lyrics-v1"), preferences.getBoolean("persist", true)),
+        NetworkLyricsHttp().let { listOf(BetterLyricsProvider(it), LrclibProvider(it), KugouProvider(it)) },
+        storePersistence = { value -> preferences.edit { putBoolean("persist", value) } },
+        keepOnDisk = preferences.getBoolean("persist", true),
+    )
+    constructor(context: Context) : this(context, context.getSharedPreferences("lyrics_storage", Context.MODE_PRIVATE))
     private val misses = LruCache<String, Long>(64)
+    private val persistence = MutableStateFlow(keepOnDisk)
+    val persistLyrics = persistence.asStateFlow()
 
     fun cacheInfo(): LyricsCacheInfo = cache.info()
 
     fun clearCache() = synchronized(cache) {
         misses.evictAll()
         cache.clear()
+    }
+
+    fun setPersistLyrics(value: Boolean) = synchronized(cache) {
+        cache.persist(value)
+        misses.evictAll()
+        storePersistence?.invoke(value)
+        persistence.value = value
     }
 
     fun lyrics(track: LyricsTrack, refresh: Boolean = false): Flow<LyricsState> = flow {

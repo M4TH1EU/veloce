@@ -16,6 +16,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.broillet.veloce.HomeModel
 import ch.broillet.veloce.R
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 
 @Composable
 internal fun PhoneOnboarding(model: HomeModel, mediaAccess: Boolean, openMediaAccess: () -> Unit,
@@ -23,6 +28,12 @@ internal fun PhoneOnboarding(model: HomeModel, mediaAccess: Boolean, openMediaAc
     var step by rememberSaveable { mutableIntStateOf(0) }
     val connection by model.connections.state.collectAsStateWithLifecycle()
     val forwardAudio by model.connections.forwardAudio.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var locationGranted by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) }
+    val location = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        locationGranted = it[Manifest.permission.ACCESS_FINE_LOCATION] == true
+    }
+    var identity by rememberSaveable { mutableStateOf(false) }
     BackHandler(step > 0 || close != null) { if (step > 0) step-- else close?.invoke() }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize().padding(horizontal = 24.dp)) {
@@ -57,14 +68,20 @@ internal fun PhoneOnboarding(model: HomeModel, mediaAccess: Boolean, openMediaAc
                         PhonePanel {
                             SettingsRow(stringResource(R.string.setup_certificate_title),
                                 stringResource(if (connection.identityReady) R.string.certificate_ready_detail else R.string.certificate_explanation),
-                                CarSymbol.Car, trailing = {
+                                 CarSymbol.Car, onClick = { identity = true }, trailing = {
                                     if (connection.preparing) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                                     else if (connection.identityReady) StatusLabel(stringResource(R.string.ready), active = true)
                                 })
                         }
                         if (connection.error) Text(connection.detail, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                         SettingsRow(stringResource(R.string.setup_connect_later),
-                            stringResource(R.string.setup_connect_later_detail), CarSymbol.Connection)
+                             stringResource(R.string.setup_connect_later_detail), CarSymbol.Connection)
+                        if (!locationGranted) PhonePanel {
+                            SettingsRow(stringResource(R.string.allow_navigation_location), stringResource(R.string.setup_location_detail),
+                                CarSymbol.Navigation, onClick = {
+                                    location.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                                })
+                        }
                     } else {
                         SymbolTile(CarSymbol.Music, prominent = true)
                         PhoneHeader(stringResource(R.string.setup_media_title), stringResource(R.string.setup_media_detail))
@@ -114,6 +131,7 @@ internal fun PhoneOnboarding(model: HomeModel, mediaAccess: Boolean, openMediaAc
             }
         }
     }
+    if (identity) ProjectionIdentityDialog(model) { identity = false }
 }
 
 @Composable

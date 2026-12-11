@@ -10,6 +10,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.core.graphics.ColorUtils
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +33,7 @@ internal fun AlbumSceneTheme(bitmap: Bitmap?, dense: Boolean, content: @Composab
     val accent by animateColorAsState(extracted.accent, tween(450), label = "Album scene")
     val scrim by animateFloatAsState(extracted.scrim, tween(450), label = "Artwork contrast")
     val colors = MaterialTheme.colorScheme
-    val scene = if (bitmap == null) colors else albumColors(colors, accent)
+    val scene = if (bitmap == null || colors.background.luminance() > .5f) colors else albumColors(colors, accent)
     MaterialTheme(colorScheme = scene) {
         CompositionLocalProvider(LocalGlassOpacity provides if (dense) .92f else .66f, LocalAlbumScrim provides scrim,
             LocalContentColor provides scene.onSurface, content = content)

@@ -1,5 +1,7 @@
 package ch.broillet.veloce.lyrics
 
+import ch.broillet.veloce.io.readAtMost
+
 import android.util.AtomicFile
 import android.util.LruCache
 import org.json.JSONArray
@@ -10,7 +12,7 @@ import java.security.MessageDigest
 internal data class CachedLyrics(val document: LyricsDocument, val checkedAt: Long)
 data class LyricsCacheInfo(val count: Int = 0, val bytes: Long = 0)
 
-internal class LyricsCache(private val directory: File) {
+internal class LyricsCache(private val directory: File, private var persist: Boolean = true) {
     private val memory = LruCache<String, CachedLyrics>(64)
     @Volatile var generation = 0L
         private set
@@ -26,11 +28,18 @@ internal class LyricsCache(private val directory: File) {
         directory.listFiles()?.forEach { check(it.delete() || !it.exists()) { "Could not delete cached lyrics" } }
     }
 
+    @Synchronized fun persist(value: Boolean) {
+        if (persist == value) return
+        if (!value) clear()
+        persist = value
+    }
+
     @Synchronized fun read(key: String): CachedLyrics? {
         memory[key]?.let { return it }
+        if (!persist) return null
         return runCatching {
             val file = file(key)
-            val bytes = AtomicFile(file).openRead().use { it.readNBytes(1_048_577) }
+            val bytes = AtomicFile(file).openRead().use { it.readAtMost(1_048_577) }
             check(bytes.size <= 1_048_576)
             val json = JSONObject(String(bytes, Charsets.UTF_8))
             check(json.getInt("version") == 1)
@@ -56,6 +65,7 @@ internal class LyricsCache(private val directory: File) {
         val stored = if (!replace && previous != null && previous.document.quality > value.document.quality)
             CachedLyrics(previous.document, maxOf(previous.checkedAt, value.checkedAt)) else value
         memory.put(key, stored)
+        if (!persist) return stored
         runCatching {
             check(directory.isDirectory || directory.mkdirs())
             val rows = JSONArray()

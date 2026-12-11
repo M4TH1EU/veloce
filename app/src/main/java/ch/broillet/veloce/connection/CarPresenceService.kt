@@ -14,6 +14,12 @@ class CarPresenceService : CompanionDeviceService() {
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onDeviceAppeared(address: String) {
+        (application as VeloceApplication).wirelessAuto.appeared(address)
+    }
+
+    @RequiresApi(33)
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onDeviceAppeared(info: AssociationInfo) {
         info.deviceMacAddress?.toString()?.let { (application as VeloceApplication).wirelessAuto.appeared(it) }
     }

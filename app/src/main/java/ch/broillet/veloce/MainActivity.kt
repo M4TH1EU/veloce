@@ -4,8 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.bluetooth.BluetoothManager
-import android.companion.AssociationInfo
-import android.companion.CompanionDeviceManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -33,9 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.luminance
 import androidx.core.view.WindowCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.broillet.veloce.connection.ConnectionSetupActivity
 import ch.broillet.veloce.connection.ConnectionService
+import ch.broillet.veloce.connection.ConnectionPriority
 import ch.broillet.veloce.audio.AudioRoutes
 import ch.broillet.veloce.ui.VeloceApp
 import ch.broillet.veloce.ui.VeloceTheme
@@ -48,13 +49,16 @@ class MainActivity : ComponentActivity() {
     private val usbPermissionAction get() = "$packageName.USB_PERMISSION"
     private var audioRoutes: AudioRoutes? = null
     private var wirelessCars by mutableStateOf<List<PairedCar>?>(null)
+    private var managingCars by mutableStateOf(false)
+    private var pendingApproval: String? = null
     private val companionApproval = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        if (result.resultCode == RESULT_OK) result.data?.getParcelableExtra(CompanionDeviceManager.EXTRA_ASSOCIATION, AssociationInfo::class.java)
-            ?.let(model.wirelessAuto::associated)
+        if (result.resultCode == RESULT_OK) pendingApproval?.let(model.wirelessAuto::associated)
+        pendingApproval = null
     }
     private val wirelessPermissions get() = buildList {
         add(Manifest.permission.BLUETOOTH_CONNECT)
-        add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        else add(Manifest.permission.ACCESS_FINE_LOCATION)
         if (Build.VERSION.SDK_INT >= 37) add(Manifest.permission.ACCESS_LOCAL_NETWORK)
     }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -71,7 +75,7 @@ class MainActivity : ComponentActivity() {
     private val usbEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == usbPermissionAction) {
-                val accessory = intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
+                val accessory = IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
                 if (accessory != null && attachedCar(accessory) && usb.hasPermission(accessory)) model.connections.usb(accessory)
                 else if (!model.connections.state.value.active) {
                     model.connections.update("USB accessory permission denied or accessory disconnected", false, true)
@@ -82,8 +86,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingApproval = savedInstanceState?.getString("pending_car_approval")
+        managingCars = savedInstanceState?.getBoolean("manage_cars") ?: false
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT), navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT))
-        registerReceiver(usbEvents, IntentFilter(usbPermissionAction), RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(this, usbEvents, IntentFilter(usbPermissionAction), ContextCompat.RECEIVER_NOT_EXPORTED)
         if (savedInstanceState == null) handleAccessory(intent)
         setContent {
             val settings by model.settings.state.collectAsStateWithLifecycle()
@@ -96,14 +102,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 VeloceApp(model, ::connectUsb, ::connectWireless, ::openMediaAccess, ::shareDiagnostics,
-                    ::requestAudio, { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }, {
-                        if (model.wirelessAuto.enabled.value) model.wirelessAuto.disable()
-                        else model.wirelessAuto.enable { companionApproval.launch(IntentSenderRequest.Builder(it).build()) }
-                    })
+                    ::requestAudio, { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }, { connectWireless(manage = true) })
                 wirelessCars?.let { cars ->
-                    PairedCarSheet(cars, { wirelessCars = null }) { car ->
-                        wirelessCars = null
-                        model.connections.wireless(car.address)
+                    val approved by model.wirelessAuto.cars.collectAsStateWithLifecycle()
+                    PairedCarSheet(cars, { wirelessCars = null }, approved.takeIf { managingCars }) { car ->
+                        if (managingCars) {
+                            if (approved.any { it.equals(car.address, true) }) model.wirelessAuto.disable(car.address)
+                            else model.wirelessAuto.enable(car.address) {
+                                pendingApproval = car.address
+                                companionApproval.launch(IntentSenderRequest.Builder(it).build())
+                            }
+                        } else {
+                            wirelessCars = null
+                            model.connections.wireless(car.address)
+                        }
                     }
                 }
             }
@@ -118,8 +130,16 @@ class MainActivity : ComponentActivity() {
 
     private fun handleAccessory(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
-            val accessory = runCatching { intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java) }.getOrNull()
-            accessory?.let(::requestUsb)
+            val accessory = runCatching { IntentCompat.getParcelableExtra(intent, UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java) }.getOrNull()
+            accessory?.let {
+                val options = model.connections.options.value
+                val wireless = model.connections.lastWireless
+                val approved = model.wirelessAuto.cars.value
+                if (options.wireless && options.priority == ConnectionPriority.WIRELESS && wireless in approved &&
+                    checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+                    isCarConnected(wireless)) model.wirelessAuto.appeared(checkNotNull(wireless))
+                else requestUsb(it)
+            }
         }
     }
 
@@ -137,7 +157,7 @@ class MainActivity : ComponentActivity() {
     private fun attachedCar(accessory: UsbAccessory) = carAccessory(accessory) && usb.accessoryList?.contains(accessory) == true
 
     private fun requestUsb(accessory: UsbAccessory) {
-        if (!attachedCar(accessory)) return
+        if (!model.connections.options.value.cable || !attachedCar(accessory)) return
         if (!model.connections.state.value.identityReady) {
             model.connections.update("Set up the certificate, then reconnect the USB cable", false)
         } else if (usb.hasPermission(accessory)) model.connections.usb(accessory)
@@ -145,9 +165,25 @@ class MainActivity : ComponentActivity() {
             Intent(usbPermissionAction).setPackage(packageName), PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
     }
 
-    private fun connectWireless() {
-        permissions.launch((wirelessPermissions + Manifest.permission.POST_NOTIFICATIONS).toTypedArray())
+    private fun connectWireless() = connectWireless(manage = false)
+
+    private fun connectWireless(manage: Boolean) {
+        if (!model.connections.options.value.wireless) return
+        managingCars = manage
+        val optional = buildList {
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            else add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        permissions.launch((wirelessPermissions + optional).toTypedArray())
     }
+
+    @SuppressLint("MissingPermission")
+    private fun isCarConnected(address: String?): Boolean = runCatching {
+        val manager = getSystemService(BluetoothManager::class.java)
+        manager.getConnectedDevices(android.bluetooth.BluetoothProfile.GATT).any { it.address.equals(address, true) } ||
+            getSystemService(android.media.AudioManager::class.java).getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)
+                .any { it.address.equals(address, true) && it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+    }.getOrDefault(false)
 
     private fun requestAudio() {
         val state = model.connections.state.value
@@ -164,7 +200,7 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             return
         }
-        if (!getSystemService(WifiManager::class.java).isWifiEnabled) {
+        if (!managingCars && !getSystemService(WifiManager::class.java).isWifiEnabled) {
             if (!model.connections.state.value.active) model.connections.update("Turn on Wi-Fi, then retry wireless projection", false, true)
             startActivity(Intent(Settings.Panel.ACTION_WIFI))
             return
@@ -197,5 +233,10 @@ class MainActivity : ComponentActivity() {
         audioRoutes = AudioRoutes(this, model.connections::audioRoute)
     }
     override fun onPause() { audioRoutes?.close(); audioRoutes = null; super.onPause() }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pending_car_approval", pendingApproval)
+        outState.putBoolean("manage_cars", managingCars)
+        super.onSaveInstanceState(outState)
+    }
     override fun onDestroy() { unregisterReceiver(usbEvents); super.onDestroy() }
 }

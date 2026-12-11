@@ -21,9 +21,14 @@ import kotlinx.coroutines.delay
 import java.util.Date
 
 @Composable
-fun CarNotificationsContent(notifications: CarNotifications, modifier: Modifier = Modifier) {
-    val notices by notifications.notices.collectAsStateWithLifecycle()
+fun CarNotificationsContent(notifications: CarNotifications, modifier: Modifier = Modifier, packageFilter: String? = null) {
+    val all by notifications.notices.collectAsStateWithLifecycle()
+    val filters = LocalAppSettings.current.noticeKinds
+    val notices = all.filter { it.kind in filters && (packageFilter == null || it.packageName == packageFilter) }
     val connected by notifications.connected.collectAsStateWithLifecycle()
+    val keyboard = LocalCarKeyboard.current
+    val replyHint = stringResource(R.string.reply)
+    var failed by remember { mutableStateOf(false) }
     if (!connected || notices.isEmpty()) {
         Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
             GlassSurface(Modifier.size(96.dp), RoundedCornerShape(32.dp), containerColor = MaterialTheme.colorScheme.primaryContainer) {
@@ -39,14 +44,17 @@ fun CarNotificationsContent(notifications: CarNotifications, modifier: Modifier 
         return
     }
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
+        if (failed) item { Text(stringResource(R.string.notice_action_failed), color = MaterialTheme.colorScheme.error) }
         items(notices, key = { it.key }) { notice ->
-            CarNotificationCard(notice) { notifications.remove(notice.key) }
+            CarNotificationCard(notice, { notifications.remove(notice.key) },
+                reply = { keyboard(CarKeyboardRequest("", replyHint, {}, { if (it.isNotBlank()) failed = !notifications.reply(notice.key, it) }, R.string.send)) },
+                markRead = { failed = !notifications.markRead(notice.key) })
         }
     }
 }
 
 @Composable
-private fun CarNotificationCard(notice: CarNotice, hide: () -> Unit) {
+private fun CarNotificationCard(notice: CarNotice, hide: () -> Unit, reply: () -> Unit, markRead: () -> Unit) {
     val is24Hour = LocalAppSettings.current.clockFormat.is24Hour(LocalContext.current)
     val time = android.text.format.DateFormat.format(if (is24Hour) "HH:mm" else "h:mm a", Date(notice.postedAt)).toString()
     GlassSurface {
@@ -61,6 +69,10 @@ private fun CarNotificationCard(notice: CarNotice, hide: () -> Unit) {
             if (notice.title.isNotBlank()) Text(notice.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (notice.text.isNotBlank()) Text(notice.text, style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (notice.reply != null || notice.markRead != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (notice.reply != null) FilledTonalButton(onClick = reply) { Text(stringResource(R.string.reply)) }
+                if (notice.markRead != null) TextButton(onClick = markRead) { Text(stringResource(R.string.mark_as_read)) }
+            }
         }
     }
 }
@@ -69,15 +81,20 @@ private fun CarNotificationCard(notice: CarNotice, hide: () -> Unit) {
 fun CarNotificationBanner(notifications: CarNotifications, open: () -> Unit, modifier: Modifier = Modifier) {
     val alert by notifications.alert.collectAsStateWithLifecycle()
     val current = alert ?: return
-    val remaining = 7_000 - (SystemClock.elapsedRealtime() - current.createdAt)
+    if (current.notice.kind !in LocalAppSettings.current.noticeKinds) return
+    var remaining by remember(current.sequence) { mutableLongStateOf(7_000 - (SystemClock.elapsedRealtime() - current.createdAt)) }
     LaunchedEffect(current.sequence) {
-        if (remaining > 0) delay(remaining)
+        while (remaining > 0) {
+            delay(minOf(100, remaining))
+            remaining = 7_000 - (SystemClock.elapsedRealtime() - current.createdAt)
+        }
         notifications.dismissAlert(current.sequence)
     }
     if (remaining <= 0) return
     GlassSurface(onClick = { notifications.dismissAlert(current.sequence); open() },
         modifier = modifier.widthIn(max = 600.dp).fillMaxWidth(), selected = true, opacity = 1f) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column {
+          Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             PackageIcon(current.notice.packageName, Modifier.size(48.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(current.notice.app, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -87,6 +104,8 @@ fun CarNotificationBanner(notifications: CarNotifications, open: () -> Unit, mod
             }
             GlassIconButton(CarSymbol.Close, stringResource(R.string.hide_notification), { notifications.dismissAlert(current.sequence) },
                 size = 48.dp, iconSize = 24.dp, opacity = 0f)
+          }
+          LinearProgressIndicator(progress = { (remaining / 7_000f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         }
     }
 }

@@ -5,18 +5,19 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Bundle
 import android.view.Surface
-import ch.broillet.veloce.protocol.CarSession
+import ch.broillet.veloce.protocol.VideoFrames
 import ch.broillet.veloce.protocol.VideoMode
 import java.io.Closeable
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-class VideoEncoder(mode: VideoMode, wireless: Boolean, private val session: CarSession,
-    private val failure: (Exception) -> Unit, private val redraw: () -> Unit = {}) : Closeable {
+class VideoEncoder(mode: VideoMode, wireless: Boolean, private val session: VideoFrames,
+    private val failure: (Exception) -> Unit, private val redraw: () -> Unit = {}, lowLoad: Boolean = false) : Closeable {
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     private var drain: Thread? = null
-    private val bitRate = (mode.width * mode.height * if (wireless) 3 else 5).coerceIn(1_500_000, 8_000_000)
+    private val bitRate = (mode.width * mode.height * if (lowLoad) 2 else if (wireless) 3 else 5)
+        .coerceIn(if (lowLoad) 1_000_000 else 1_500_000, 8_000_000)
     @Volatile private var running = true
     val surface: Surface
     val description: String get() = "${codec.name}, hardware=${codec.codecInfo.isHardwareAccelerated}"
@@ -30,7 +31,7 @@ class VideoEncoder(mode: VideoMode, wireless: Boolean, private val session: CarS
                 setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, mode.fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10)
-                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, mode.fps.toFloat())
+                setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, if (lowLoad) minOf(30, mode.fps).toFloat() else mode.fps.toFloat())
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             }
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)

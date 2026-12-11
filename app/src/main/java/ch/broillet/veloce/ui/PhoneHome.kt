@@ -24,12 +24,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.broillet.veloce.HomeModel
 import ch.broillet.veloce.R
 import ch.broillet.veloce.connection.ConnectionState
+import ch.broillet.veloce.apps.AppKind
+import ch.broillet.veloce.settings.AppPalette
 
 @Composable
 internal fun PhoneHome(model: HomeModel, mediaAccess: Boolean, connectUsb: () -> Unit, connectWireless: () -> Unit,
     openMediaAccess: () -> Unit, enableAudio: () -> Unit, openBluetooth: () -> Unit, preview: () -> Unit,
     settings: () -> Unit, setup: () -> Unit, modifier: Modifier) {
     val connection by model.connections.state.collectAsStateWithLifecycle()
+    val routes by model.connections.options.collectAsStateWithLifecycle()
     val apps by model.apps.collectAsStateWithLifecycle()
     val installedApps = remember(apps) { apps.distinctBy { it.component.packageName } }
     val settingsState = LocalAppSettings.current
@@ -97,7 +100,7 @@ internal fun PhoneHome(model: HomeModel, mediaAccess: Boolean, connectUsb: () ->
     }
     if (connecting) ConnectionSheet({ connecting = false }, {
         connecting = false; connectUsb()
-    }, { connecting = false; connectWireless() }, openBluetooth)
+    }, { connecting = false; connectWireless() }, openBluetooth, routes.cable, routes.wireless)
     if (appList) CarAppsSheet(model) { appList = false }
 }
 
@@ -161,16 +164,19 @@ private fun ConnectionCard(connection: ConnectionState, connect: () -> Unit, dis
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConnectionSheet(dismiss: () -> Unit, usb: () -> Unit, wireless: () -> Unit, bluetooth: () -> Unit) {
+private fun ConnectionSheet(dismiss: () -> Unit, usb: () -> Unit, wireless: () -> Unit, bluetooth: () -> Unit,
+    cableEnabled: Boolean, wirelessEnabled: Boolean) {
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().align(Alignment.CenterHorizontally).padding(horizontal = 24.dp)
             .padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(stringResource(R.string.connect_your_car), style = MaterialTheme.typography.headlineSmall)
             Text(stringResource(R.string.choose_connection_detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
             PhonePanel {
-                SettingsRow(stringResource(R.string.usb_connection), stringResource(R.string.usb_instructions), CarSymbol.Connection, usb)
+                SettingsRow(stringResource(R.string.usb_connection), stringResource(if (cableEnabled) R.string.usb_instructions else R.string.route_disabled),
+                    CarSymbol.Connection, usb, enabled = cableEnabled)
                 PanelDivider()
-                SettingsRow(stringResource(R.string.wireless_connection), stringResource(R.string.wireless_instructions), CarSymbol.Wireless, wireless)
+                SettingsRow(stringResource(R.string.wireless_connection), stringResource(if (wirelessEnabled) R.string.wireless_instructions else R.string.route_disabled),
+                    CarSymbol.Wireless, wireless, enabled = wirelessEnabled)
             }
             TextButton(onClick = bluetooth) { Text(stringResource(R.string.pair_car)) }
         }
@@ -181,16 +187,24 @@ internal data class PairedCar(val name: String, val address: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PairedCarSheet(cars: List<PairedCar>, dismiss: () -> Unit, select: (PairedCar) -> Unit) {
+internal fun PairedCarSheet(cars: List<PairedCar>, dismiss: () -> Unit, approved: Set<String>? = null, select: (PairedCar) -> Unit) {
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 560.dp), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
-                Text(stringResource(R.string.choose_car), style = MaterialTheme.typography.headlineSmall)
-                Text(stringResource(R.string.paired_car_detail), Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(if (approved == null) R.string.choose_car else R.string.wireless_auto_connect), style = MaterialTheme.typography.headlineSmall)
+                Text(stringResource(if (approved == null) R.string.paired_car_detail else R.string.companion_help),
+                    Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             items(cars, key = { it.address }) { car ->
-                PhonePanel { SettingsRow(car.name, car.address, CarSymbol.Car, { select(car) }) }
+                PhonePanel {
+                    if (approved == null) SettingsRow(car.name, car.address, CarSymbol.Car, { select(car) })
+                    else {
+                        val enabled = approved.any { it.equals(car.address, true) }
+                        SettingsToggle(car.name, stringResource(if (enabled) R.string.companion_enabled else R.string.companion_disabled),
+                            enabled, { select(car) })
+                    }
+                }
             }
         }
     }
@@ -202,7 +216,12 @@ internal fun CarAppsSheet(model: HomeModel, dismiss: () -> Unit) {
     val apps by model.apps.collectAsStateWithLifecycle()
     val refreshing by model.refreshingApps.collectAsStateWithLifecycle()
     val settings = LocalAppSettings.current
-    val installed = remember(apps) { apps.distinctBy { it.component.packageName } }
+    val installed = remember(apps, settings.launcherOrder) {
+        val order = settings.launcherOrder.withIndex().associate { it.value to it.index }
+        apps.distinctBy { it.component.packageName }.sortedBy { order[it.component.packageName] ?: Int.MAX_VALUE }
+    }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var register by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val matches = remember(installed, query) {
         installed.filter { it.label.contains(query.trim(), ignoreCase = true) || it.component.packageName.contains(query.trim(), ignoreCase = true) }
@@ -220,6 +239,7 @@ internal fun CarAppsSheet(model: HomeModel, dismiss: () -> Unit) {
                     }
                 }
                 Text(stringResource(R.string.car_apps_description), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { register = true }) { Text(stringResource(R.string.register_app)) }
             }
             if (installed.isNotEmpty()) item {
                 OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = CircleShape,
@@ -248,8 +268,18 @@ internal fun CarAppsSheet(model: HomeModel, dismiss: () -> Unit) {
                     PackageIcon(app.component.packageName, Modifier.size(48.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(app.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(stringResource(if (visible) R.string.shown_in_car else R.string.hidden_from_car),
+                        Text(stringResource(when {
+                            !visible -> R.string.hidden_from_car
+                            app.kind == AppKind.MESSAGING -> R.string.app_support_notifications
+                            app.sessionOnly -> R.string.app_support_session
+                            app.kind == AppKind.AUDIO -> R.string.app_support_library
+                            app.kind == AppKind.TEMPLATED_MEDIA -> R.string.app_support_templated_media
+                            else -> R.string.app_support_car
+                        }),
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    IconButton(onClick = { editing = app.component.packageName }) {
+                        CarGlyph(CarSymbol.Settings, Modifier.size(22.dp), MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(visible, onCheckedChange = null)
                 }
@@ -260,4 +290,66 @@ internal fun CarAppsSheet(model: HomeModel, dismiss: () -> Unit) {
             }
         }
     }
+    editing?.let { pkg ->
+        val index = installed.indexOfFirst { it.component.packageName == pkg }
+        if (index >= 0) {
+            AlertDialog(onDismissRequest = { editing = null }, title = { Text(installed[index].label) }, text = {
+                Column {
+                    fun move(offset: Int) {
+                        val order = installed.map { it.component.packageName }.toMutableList()
+                        order.removeAt(index)
+                        order.add(index + offset, pkg)
+                        model.settings.update { it.copy(launcherOrder = order) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(enabled = index > 0, onClick = { move(-1) }) { Text(stringResource(R.string.move_earlier)) }
+                        TextButton(enabled = index < installed.lastIndex, onClick = { move(1) }) { Text(stringResource(R.string.move_later)) }
+                    }
+                    OptionMenu(stringResource(R.string.icon_accent), listOf<AppPalette?>(null) + AppPalette.entries,
+                        settings.iconAccents[pkg], { palette ->
+                            when (palette) {
+                                null -> R.string.use_default
+                                AppPalette.GRAPHITE -> R.string.palette_graphite
+                                AppPalette.DYNAMIC -> R.string.palette_dynamic
+                                AppPalette.SAGE -> R.string.palette_sage
+                                AppPalette.OCEAN -> R.string.palette_ocean
+                                AppPalette.EMBER -> R.string.palette_ember
+                            }
+                        }, { palette -> model.settings.update { it.copy(iconAccents = if (palette == null) it.iconAccents - pkg else it.iconAccents + (pkg to palette)) } })
+                    if (pkg in settings.manualApps) TextButton(onClick = {
+                        model.settings.update { it.copy(manualApps = it.manualApps - pkg) }
+                        editing = null
+                    }) { Text(stringResource(R.string.remove_registration)) }
+                }
+            }, confirmButton = { TextButton(onClick = { editing = null }) { Text(stringResource(R.string.done)) } })
+        }
+    }
+    if (register) RegisterCarApp(model) { register = false }
+}
+
+@Composable
+private fun RegisterCarApp(model: HomeModel, dismiss: () -> Unit) {
+    val installed by produceState(emptyList()) { value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { model.installedPackages() } }
+    var query by rememberSaveable { mutableStateOf("") }
+    var selection by rememberSaveable { mutableStateOf<String?>(null) }
+    var kind by rememberSaveable { mutableStateOf(AppKind.AUDIO) }
+    AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.register_app)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(query, { query = it }, singleLine = true, label = { Text(stringResource(R.string.search_car_apps)) })
+                OptionMenu(stringResource(R.string.register_app_as), listOf(AppKind.AUDIO, AppKind.MESSAGING), kind,
+                    { if (it == AppKind.AUDIO) R.string.music_app else R.string.notice_messages }, { kind = it })
+                LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                    items(installed.filter { (pkg, label) -> query.isBlank() || label.contains(query, true) || pkg.contains(query, true) },
+                        key = { it.first }) { (pkg, label) ->
+                        FilterChip(selected = selection == pkg, onClick = { selection = pkg }, label = { Text(label) })
+                    }
+                }
+            }
+        }, confirmButton = {
+            TextButton(enabled = selection != null, onClick = {
+                selection?.let { pkg -> model.settings.update { it.copy(manualApps = it.manualApps + (pkg to kind), hiddenAppPackages = it.hiddenAppPackages - pkg) } }
+                dismiss()
+            }) { Text(stringResource(R.string.apply)) }
+        }, dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.cancel)) } })
 }

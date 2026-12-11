@@ -9,6 +9,7 @@ import android.media.browse.MediaBrowser
 import android.media.session.MediaController
 import android.media.MediaMetadata
 import android.media.session.PlaybackState
+import android.media.session.MediaSession
 import kotlinx.coroutines.CompletableDeferred
 import java.io.Closeable
 
@@ -18,6 +19,7 @@ internal class LegacyPlayback(context: Context, component: ComponentName, privat
     private val callback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) = changed()
         override fun onPlaybackStateChanged(state: PlaybackState?) = changed()
+        override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) = changed()
     }
     private val browser: MediaBrowser = MediaBrowser(context, component, object : MediaBrowser.ConnectionCallback() {
         override fun onConnected() {
@@ -38,6 +40,8 @@ internal class LegacyPlayback(context: Context, component: ComponentName, privat
     }
 
     fun snapshot(): NowPlaying? = controller?.let(::platformNowPlaying)
+
+    fun jumpTo(item: QueueTrack): Boolean? = controller?.let { skipToQueueItem(it, item) }
 
     fun customAction(id: String): Boolean? {
         val session = controller ?: return null

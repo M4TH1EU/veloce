@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaBrowser
@@ -332,6 +333,36 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
         return dispatch(Player.COMMAND_SET_SPEED_AND_PITCH) { it.setPlaybackSpeed(speed) }
     }
 
+    val canPlayNext: Boolean get() = browser?.let {
+        legacy == null && it.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) && it.isCommandAvailable(Player.COMMAND_GET_TIMELINE)
+    } == true
+
+    fun playNext(entry: MediaEntry): Boolean {
+        if (!entry.playable || !canPlayNext) return false
+        return dispatch(Player.COMMAND_CHANGE_MEDIA_ITEMS) { client ->
+            client.addMediaItem((client.currentMediaItemIndex + 1).coerceIn(0, client.mediaItemCount), entry.item)
+        }
+    }
+
+    fun jumpTo(item: QueueTrack): Boolean {
+        val client = browser ?: return false
+        val legacyTrack = legacy?.snapshot()
+        if (!legacyTrack?.title.isNullOrBlank()) return runCatching { legacy?.jumpTo(item) == true }.getOrDefault(false)
+        if (!client.isCommandAvailable(Player.COMMAND_GET_TIMELINE) || item.id !in 0 until client.mediaItemCount.toLong() ||
+            client.getMediaItemAt(item.id.toInt()).mediaId != item.mediaId) return false
+        return dispatch(Player.COMMAND_SEEK_TO_MEDIA_ITEM) { it.seekToDefaultPosition(item.id.toInt()) }
+    }
+
+    fun toggleShuffle(): Boolean = dispatch(Player.COMMAND_SET_SHUFFLE_MODE) { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+
+    fun cycleRepeat(): Boolean = dispatch(Player.COMMAND_SET_REPEAT_MODE) {
+        it.repeatMode = when (it.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+    }
+
     fun seekTo(positionMs: Long): Boolean {
         if (positionMs < 0) return false
         return dispatch(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) { client ->
@@ -364,7 +395,22 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
         supportsSearch = client.isSessionCommandAvailable(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH) &&
             client.isSessionCommandAvailable(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT)
         val metadata = client.mediaMetadata
-        legacy?.snapshot()?.takeIf { it.title != null }?.let { nowPlaying = it; return }
+        val shuffle = client.shuffleModeEnabled.takeIf { client.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE) }
+        val repeat = client.repeatMode.takeIf { client.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE) }
+        legacy?.snapshot()?.takeIf { it.title != null }?.let { nowPlaying = it.copy(shuffle = shuffle, repeat = repeat); return }
+        val queue = if (client.isCommandAvailable(Player.COMMAND_GET_TIMELINE)) {
+            val window = Timeline.Window()
+            val timeline = client.currentTimeline
+            buildList {
+                for (index in 0 until minOf(timeline.windowCount, 500)) {
+                    val item = timeline.getWindow(index, window).mediaItem
+                    val title = (item.mediaMetadata.displayTitle ?: item.mediaMetadata.title)?.toString()?.takeIf(String::isNotBlank)
+                        ?: continue
+                    add(QueueTrack(index.toLong(), title, item.mediaMetadata.artist?.toString(), item.mediaId))
+                }
+            }
+        } else emptyList()
+        if (queue.isNotEmpty() && client.isCommandAvailable(Player.COMMAND_SEEK_TO_MEDIA_ITEM)) actions = actions or PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
         nowPlaying = NowPlaying(app.component.packageName, (metadata.displayTitle ?: metadata.title)?.toString(),
             metadata.artist?.toString(), client.isPlaying || (client.playWhenReady && client.playbackState == Player.STATE_BUFFERING), actions,
             MediaArtwork(metadata.artworkUri, metadata.artworkData),
@@ -376,7 +422,9 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
             }, client.playbackParameters.speed,
             positionMs = client.currentPosition, durationMs = client.duration.takeIf { it > 0 } ?: 0,
             updatedAtMs = SystemClock.elapsedRealtime(), advancing = client.isPlaying, mediaId = client.currentMediaItem?.mediaId,
-            album = metadata.albumTitle?.toString())
+            album = metadata.albumTitle?.toString(), queue = queue, currentQueueId = client.currentMediaItemIndex.toLong(),
+            shuffle = shuffle, repeat = repeat,
+            chapter = metadata.trackNumber?.takeIf { metadata.mediaType == MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER && it > 0 })
     }
 
     private fun libraryFailure(failure: Exception) {

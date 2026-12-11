@@ -25,5 +25,18 @@ internal fun platformNowPlaying(controller: MediaController): NowPlaying {
         state?.customActions.orEmpty().take(12).map { MediaAction(it.action, it.name.toString(), it.icon, controller.packageName) },
         speed = state?.playbackSpeed?.takeIf { it > 0 } ?: 1f,
         positionMs = state?.position ?: -1, durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0,
-        updatedAtMs = state?.lastPositionUpdateTime ?: 0, mediaId = id, album = album)
+        updatedAtMs = state?.lastPositionUpdateTime ?: 0, mediaId = id, album = album,
+        currentQueueId = state?.activeQueueItemId?.takeUnless { it == -1L },
+        queue = controller.queue.orEmpty().take(500).mapNotNull { item ->
+            val description = item.description
+            val label = description.title?.toString()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            QueueTrack(item.queueId, label, description.subtitle?.toString(), description.mediaId)
+        })
+}
+
+internal fun skipToQueueItem(controller: MediaController, item: QueueTrack): Boolean {
+    if ((controller.playbackState?.actions ?: 0L) and PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM == 0L ||
+        controller.queue.orEmpty().none { it.queueId == item.id && it.description.mediaId == item.mediaId }) return false
+    controller.transportControls.skipToQueueItem(item.id)
+    return true
 }

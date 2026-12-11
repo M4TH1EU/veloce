@@ -6,6 +6,7 @@ import android.graphics.Matrix
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplayConfig
 import android.os.SystemClock
+import android.os.Build
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
@@ -36,14 +37,15 @@ import java.io.Closeable
 
 data class ScreenSpec(val width: Int, val height: Int, val density: Int, val cropX: Int = 0, val cropY: Int = 0,
     val touchWidth: Int = width - cropX, val touchHeight: Int = height - cropY,
-    val insets: VideoInsets = VideoInsets.centered(cropX, cropY), val pixelAspectE4: Int = 10_000, val fps: Int = 30) {
+    val insets: VideoInsets = VideoInsets.centered(cropX, cropY), val pixelAspectE4: Int = 10_000, val fps: Int = 30,
+    val logicalWidthScale: Float = 1f, val logicalHeightScale: Float = 1f) {
     init {
         require(width in 64..4096 && height in 64..2160 && width.toLong() * height <= 8_388_608)
-        require(density in 80..640)
+        require(density in 60..640)
         require(cropX in 0 until width && cropY in 0 until height && touchWidth > 0 && touchHeight > 0)
     }
     val label: String get() = "$width × $height · $density dpi"
-    val aspectScale: Float get() = pixelAspectE4 / 10_000f
+    val aspectScale: Float get() = pixelAspectE4 / 10_000f * logicalWidthScale
 }
 
 class ProjectedWindow(
@@ -56,13 +58,14 @@ class ProjectedWindow(
     content: @Composable (ScreenSpec) -> Unit,
 ) : Closeable {
     private var spec by mutableStateOf(initialSpec)
-    private val display = checkNotNull(context.getSystemService(DisplayManager::class.java).createVirtualDisplay(
-        VirtualDisplayConfig.Builder("Veloce car display", initialSpec.width, initialSpec.height, initialSpec.density)
-            .setSurface(surface)
-            .setFlags(DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY)
-            .setRequestedRefreshRate(initialSpec.fps.toFloat())
-            .build(),
-    )) { "Android could not create the car display" }
+    private val display = with(context.getSystemService(DisplayManager::class.java)) {
+        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        val created = if (Build.VERSION.SDK_INT >= 34) createVirtualDisplay(
+            VirtualDisplayConfig.Builder("Veloce car display", initialSpec.width, initialSpec.height, initialSpec.density)
+                .setSurface(surface).setFlags(flags).setRequestedRefreshRate(initialSpec.fps.toFloat()).build())
+        else createVirtualDisplay("Veloce car display", initialSpec.width, initialSpec.height, initialSpec.density, surface, flags)
+        checkNotNull(created) { "Android could not create the car display" }
+    }
     private val presentation: Window
     private var closed = false
     private var downTime = 0L
@@ -77,13 +80,16 @@ class ProjectedWindow(
                 setContent {
                     val current = spec
                     Layout(content = { content(current) }) { measurables, constraints ->
-                        val width = constraints.maxWidth
-                        val logicalWidth = (width * current.aspectScale).toInt().coerceAtLeast(1)
-                        val content = measurables.single().measure(constraints.copy(minWidth = logicalWidth, maxWidth = logicalWidth))
-                        layout(width, content.height) {
+                         val width = constraints.maxWidth
+                         val height = constraints.maxHeight
+                         val logicalWidth = (width * current.aspectScale).toInt().coerceAtLeast(1)
+                         val logicalHeight = (height * current.logicalHeightScale).toInt().coerceAtLeast(1)
+                         val content = measurables.single().measure(androidx.compose.ui.unit.Constraints.fixed(logicalWidth, logicalHeight))
+                         layout(width, height) {
                             content.placeWithLayer(0, 0) {
                                 transformOrigin = TransformOrigin(0f, 0f)
-                                scaleX = width.toFloat() / logicalWidth
+                                 scaleX = width.toFloat() / logicalWidth
+                                 scaleY = height.toFloat() / logicalHeight
                             }
                         }
                     }
@@ -114,9 +120,7 @@ class ProjectedWindow(
         if (!closed) presentation.window?.decorView?.invalidate()
     }
 
-    fun updateInsets(insets: VideoInsets, touchWidth: Int, touchHeight: Int) {
-        spec = spec.copy(insets = insets, touchWidth = touchWidth, touchHeight = touchHeight)
-    }
+    fun updateScreen(value: ScreenSpec) { spec = value }
 
     fun touchFromPreview(event: MotionEvent, viewWidth: Int, viewHeight: Int) {
         if (viewWidth <= 0 || viewHeight <= 0) return
@@ -167,6 +171,7 @@ class ProjectedWindow(
             Proto(encoded).messages(1).forEach { rotation ->
                 if (rotation.number(1) != 65536L) return@forEach
                 val delta = rotation.number(2).toInt()
+                if (buttons?.rotate(delta.coerceIn(-12, 12)) == true) return@forEach
                 repeat(kotlin.math.abs(delta.toLong()).coerceAtMost(12).toInt()) {
                     val meta = if (delta < 0) KeyEvent.META_SHIFT_ON else 0
                     dispatchKey(KeyEvent.KEYCODE_TAB, true, meta)

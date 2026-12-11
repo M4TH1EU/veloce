@@ -9,6 +9,8 @@ import android.content.ServiceConnection
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.location.Location
+import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.os.Binder
 import android.os.IBinder
 import androidx.car.app.*
@@ -16,9 +18,13 @@ import androidx.car.app.constraints.IConstraintHost
 import androidx.car.app.hardware.ICarHardwareHost
 import androidx.car.app.hardware.ICarHardwareResult
 import androidx.car.app.model.*
+import androidx.car.app.media.IMediaPlaybackHost
+import androidx.car.app.serialization.ListDelegate
 import androidx.car.app.navigation.INavigationHost
 import androidx.car.app.navigation.INavigationManager
 import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.car.app.navigation.model.Trip
+import androidx.car.app.navigation.model.RoutingInfo
 import androidx.car.app.serialization.Bundleable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +35,14 @@ import ch.broillet.veloce.apps.AppKind
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import ch.broillet.veloce.media.NowPlaying
+import ch.broillet.veloce.media.platformNowPlaying
+import ch.broillet.veloce.media.QueueTrack
+import ch.broillet.veloce.media.skipToQueueItem
+import ch.broillet.veloce.protocol.VehicleData
+import ch.broillet.veloce.protocol.ClusterTurn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.Closeable
@@ -41,6 +55,10 @@ class CarAppHost(
     private val log: (String) -> Unit,
     private val home: () -> Unit = finish,
     private val onNavigationStarted: () -> Unit = {},
+    private val vehicle: StateFlow<VehicleData> = MutableStateFlow(VehicleData()),
+    private val carModel: StateFlow<List<String>> = MutableStateFlow(emptyList()),
+    private val onTurn: (ClusterTurn?) -> Unit = {},
+    private val clusterDisplay: Boolean = false,
 ) : Closeable {
     private val context = displayContext.applicationContext
     private val configuration = Configuration(displayContext.resources.configuration).apply {
@@ -69,6 +87,19 @@ class CarAppHost(
     private val alertCallbacks = Channel<suspend () -> Unit>(8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private var dismissedNotice: String? = null
     private var dismissedAlert: Alert? = null
+    private var trip: Trip? = null
+    private var pendingDestination: Intent? = null
+    private var mediaController: MediaController? = null
+    var templatedTrack by mutableStateOf<NowPlaying?>(null)
+        private set
+    var showRegisteredPlayback by mutableStateOf(false)
+        private set
+    private val controllerCallback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) = publishMedia()
+        override fun onPlaybackStateChanged(state: android.media.session.PlaybackState?) = publishMedia()
+        override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) = publishMedia()
+        override fun onSessionDestroyed() { installMediaController(null) }
+    }
     var navigating by mutableStateOf(false)
         private set
     var template by mutableStateOf<Template?>(null, referentialEqualityPolicy())
@@ -101,6 +132,7 @@ class CarAppHost(
                     val info = request { endpoint.getAppInfo(it) } as? AppInfo
                         ?: error("App did not return AndroidX AppInfo")
                     val api = HostApi.negotiate(info.minCarAppApiLevel, info.latestCarAppApiLevel)
+                    check(!clusterDisplay || api >= 6) { "Instrument cluster sessions require Car App API 6" }
                     log("Car app ${app.component.flattenToShortString()}: library=${info.libraryDisplayVersion}, API=$api")
                     request { endpoint.onHandshakeCompleted(Bundleable.create(HandshakeInfo(context.packageName, api)), it) }
                     request { endpoint.onAppCreate(carHost, Intent(Intent.ACTION_MAIN).setComponent(app.component), configuration, it) }
@@ -110,12 +142,17 @@ class CarAppHost(
                     if (app.kind == AppKind.MAP) navigation = request { endpoint.getManager(CarContext.NAVIGATION_SERVICE, it) } as? INavigationManager
                         ?: error("App did not return an AndroidX INavigationManager")
                     updateLifecycle()
+                    pendingDestination?.let { destination ->
+                        pendingDestination = null
+                        request { endpoint.onNewIntent(destination, it) }
+                    }
                 }
                 for (ignored in invalidations) {
                     if (!started || !visible) continue
                     val result = request { checkNotNull(manager).getTemplate(it) }
                     if (!started || !visible) continue
                     template = (result as? TemplateWrapper)?.template ?: error("App did not return a template")
+                    updateTurn()
                     log("Car app template: ${template?.javaClass?.simpleName}")
                 }
             }
@@ -191,11 +228,30 @@ class CarAppHost(
                 dismissedAlert = null
                 onNavigationStarted()
                 navigating = true
+                updateTurn()
                 log("Car app navigation started")
             }
         }
-        override fun navigationEnded() = fromApp { navigating = false; log("Car app navigation ended") }
-        override fun updateTrip(trip: Bundleable?) { enforceCaller() } // Cluster forwarding is not advertised.
+        override fun navigationEnded() = fromApp { navigating = false; trip = null; updateTurn(); log("Car app navigation ended") }
+        override fun updateTrip(value: Bundleable?) = fromApp {
+            trip = runCatching { value?.get() as? Trip }.getOrNull()
+            updateTurn()
+        }
+    }
+
+    private fun updateTurn() {
+        val trip = trip
+        val routing = (template as? NavigationTemplate)?.navigationInfo as? RoutingInfo
+        val turn = when {
+            !navigating -> null
+            trip?.isLoading == true || routing?.isLoading == true -> ClusterTurn("", "", rerouting = true)
+            trip?.steps?.isNotEmpty() == true -> {
+                val estimate = trip.stepTravelEstimates.firstOrNull()
+                trip.steps.first().clusterTurn(estimate?.remainingDistance, estimate?.remainingTimeSeconds ?: 0)
+            }
+            else -> routing?.currentStep?.clusterTurn(routing.currentDistance)
+        }
+        onTurn(turn)
     }
     private val constraints = object : IConstraintHost.Stub() {
         override fun getInterfaceVersion() = IConstraintHost.VERSION
@@ -205,15 +261,84 @@ class CarAppHost(
         }
         override fun isAppDrivenRefreshEnabled(): Boolean { enforceCaller(); return true }
     }
-    private fun unsupportedHardware(type: Int, callback: ICarHardwareResult) {
-        enforceCaller()
-        launch { request { callback.onCarHardwareResult(type, false, Bundleable.create("unsupported"), it.asBinder()) } }
-    }
+    private val hardwareJobs = mutableMapOf<Int, Pair<IBinder, Job>>()
     private val hardware = object : ICarHardwareHost.Stub() {
         override fun getInterfaceVersion() = ICarHardwareHost.VERSION
-        override fun getCarHardwareResult(type: Int, parameters: Bundleable?, callback: ICarHardwareResult) = unsupportedHardware(type, callback)
-        override fun subscribeCarHardwareResult(type: Int, parameters: Bundleable?, callback: ICarHardwareResult) = unsupportedHardware(type, callback)
-        override fun unsubscribeCarHardwareResult(type: Int, parameters: Bundleable?) { enforceCaller() }
+        override fun getCarHardwareResult(type: Int, parameters: Bundleable?, callback: ICarHardwareResult) = fromApp {
+            launch { deliverHardware(type, callback, vehicle.value) }
+        }
+        override fun subscribeCarHardwareResult(type: Int, parameters: Bundleable?, callback: ICarHardwareResult) = fromApp {
+            val binder = callback.asBinder()
+            if (hardwareJobs[type]?.first == binder) return@fromApp
+            hardwareJobs.remove(type)?.second?.cancel()
+            hardwareJobs[type] = binder to scope.launch {
+                try { vehicle.collect { deliverHardware(type, callback, it) } }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { log("Car app hardware subscription ended") }
+            }
+        }
+        override fun unsubscribeCarHardwareResult(type: Int, parameters: Bundleable?) = fromApp { hardwareJobs.remove(type)?.second?.cancel() }
+    }
+
+    private suspend fun deliverHardware(type: Int, callback: ICarHardwareResult, data: VehicleData) {
+        val result = hardwareReading(type, data, carModel.value, context, app.component.packageName)
+        request { callback.onCarHardwareResult(type, result != null, Bundleable.create(result ?: "unsupported"), it.asBinder()) }
+    }
+
+    private val mediaHost = object : IMediaPlaybackHost.Stub() {
+        override fun getInterfaceVersion() = IMediaPlaybackHost.VERSION
+        override fun registerMediaSessionToken(token: Bundleable?) = fromApp {
+            val registered = token?.get() as? android.support.v4.media.session.MediaSessionCompat.Token ?: return@fromApp
+            val platformToken = registered.token as? MediaSession.Token ?: return@fromApp
+            val controller = MediaController(context, platformToken)
+            if (controller.packageName == app.component.packageName) installMediaController(controller)
+        }
+    }
+
+    private fun installMediaController(value: MediaController?) {
+        mediaController?.unregisterCallback(controllerCallback)
+        mediaController = value
+        value?.registerCallback(controllerCallback, android.os.Handler(android.os.Looper.getMainLooper()))
+        publishMedia()
+    }
+
+    private fun publishMedia() { templatedTrack = mediaController?.let(::platformNowPlaying) }
+
+    fun mediaControl(action: Long): Boolean = mediaCommand { controller ->
+        if ((controller.playbackState?.actions ?: 0L) and action == 0L) return false
+        val controls = controller.transportControls
+        when (action) {
+            android.media.session.PlaybackState.ACTION_PLAY -> controls.play()
+            android.media.session.PlaybackState.ACTION_PAUSE -> controls.pause()
+            android.media.session.PlaybackState.ACTION_PLAY_PAUSE -> if (templatedTrack?.playing == true) controls.pause() else controls.play()
+            android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT -> controls.skipToNext()
+            android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS -> controls.skipToPrevious()
+            android.media.session.PlaybackState.ACTION_REWIND -> controls.rewind()
+            android.media.session.PlaybackState.ACTION_FAST_FORWARD -> controls.fastForward()
+            else -> return false
+        }
+    }
+
+    fun mediaSeek(position: Long): Boolean = mediaCommand {
+        if (templatedTrack?.supports(android.media.session.PlaybackState.ACTION_SEEK_TO) != true) return false
+        it.transportControls.seekTo(position.coerceIn(0, templatedTrack?.durationMs?.takeIf { duration -> duration > 0 } ?: Long.MAX_VALUE))
+    }
+
+    fun mediaAction(id: String): Boolean = mediaCommand { controller ->
+        val action = controller.playbackState?.customActions?.firstOrNull { it.action == id } ?: return false
+        controller.transportControls.sendCustomAction(id, action.extras)
+    }
+
+    fun mediaJumpTo(item: QueueTrack): Boolean = mediaCommand { if (!skipToQueueItem(it, item)) return false }
+
+    private inline fun mediaCommand(action: (MediaController) -> Unit): Boolean {
+        val controller = mediaController ?: return false
+        return try { action(controller); true } catch (_: RuntimeException) { false }
+    }
+
+    internal suspend fun sectionItems(delegate: ListDelegate<Item>, start: Int, end: Int): List<Item> {
+        val result = request { delegate.requestItemRange(start, end, it.asDoneCallback()) }
+        return (result as? List<*>)?.filterIsInstance<Item>().orEmpty()
     }
     private val carHost = object : ICarHost.Stub() {
         override fun getInterfaceVersion() = ICarHost.VERSION
@@ -225,6 +350,7 @@ class CarAppHost(
                 CarContext.NAVIGATION_SERVICE -> navigationHost
                 CarContext.CONSTRAINT_SERVICE -> constraints
                 CarContext.HARDWARE_SERVICE -> hardware
+                CarContext.MEDIA_PLAYBACK_SERVICE -> mediaHost
                 else -> null
             }
         }
@@ -239,7 +365,8 @@ class CarAppHost(
     fun connect() {
         check(!bound && !closed)
         val intent = Intent(CarAppService.SERVICE_INTERFACE).setComponent(app.component)
-        SessionInfoIntentEncoder.encode(SessionInfo(SessionInfo.DISPLAY_TYPE_MAIN, UUID.randomUUID().toString()), intent)
+        val display = if (clusterDisplay) SessionInfo.DISPLAY_TYPE_CLUSTER else SessionInfo.DISPLAY_TYPE_MAIN
+        SessionInfoIntentEncoder.encode(SessionInfo(display, UUID.randomUUID().toString()), intent)
         try {
             bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE or
                 Context.BIND_INCLUDE_CAPABILITIES or Context.BIND_ALLOW_ACTIVITY_STARTS or Context.BIND_IMPORTANT)
@@ -255,10 +382,11 @@ class CarAppHost(
         launch { lifecycle.withLock { updateLifecycle() } }
     }
 
-    fun updateConfiguration(value: Configuration) {
+    fun updateConfiguration(value: Configuration, dark: Boolean = true) {
         if (closed) return
         val updated = Configuration(value).apply {
-            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
         }
         if (configuration == updated) return
         configuration.setTo(updated)
@@ -279,15 +407,28 @@ class CarAppHost(
     }
 
     fun back() {
+        if (showRegisteredPlayback) { showRegisteredPlayback = false; return }
         if (closed || error != null) { home(); return }
         val endpoint = manager ?: return
         launch { appCalls.withLock { request { endpoint.onBackPressed(it) } } }
+    }
+
+    internal fun navigate(place: SavedPlace) {
+        val destination = Intent(CarContext.ACTION_NAVIGATE,
+            android.net.Uri.parse("geo:${place.latitude},${place.longitude}")).setComponent(app.component)
+        val endpoint = remote
+        if (!created || endpoint == null) pendingDestination = destination
+        else launch { appCalls.withLock { request { endpoint.onNewIntent(destination, it) } } }
     }
 
     fun click(action: Action) {
         when (action.type) {
             Action.TYPE_BACK -> back()
             Action.TYPE_APP_ICON -> home()
+            Action.TYPE_MEDIA_PLAYBACK -> {
+                val callback = action.onClickDelegate
+                if (callback != null) click(callback) else if (mediaController != null) showRegisteredPlayback = true
+            }
             else -> click(action.onClickDelegate)
         }
     }
@@ -311,6 +452,8 @@ class CarAppHost(
         launch {
             appCalls.withLock { request { endpoint.onStopNavigation(it) } }
             navigating = false
+            trip = null
+            updateTurn()
         }
     }
 
@@ -433,6 +576,8 @@ class CarAppHost(
     override fun close() {
         if (closed) return
         closed = true
+        installMediaController(null)
+        onTurn(null)
         invalidations.cancel()
         alertCallbacks.cancel()
         alert = null

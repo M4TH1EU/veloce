@@ -40,9 +40,16 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.broillet.veloce.HomeModel
 import ch.broillet.veloce.R
+import ch.broillet.veloce.VeloceApplication
 import ch.broillet.veloce.settings.AppPalette
 import ch.broillet.veloce.settings.ClockFormat
 import ch.broillet.veloce.settings.ThemeMode
+import ch.broillet.veloce.settings.SidePlayerSize
+import ch.broillet.veloce.connection.ConnectionPriority
+import ch.broillet.veloce.notifications.NoticeKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAccess: () -> Unit, openBluetooth: () -> Unit,
@@ -51,10 +58,26 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
     val settings = LocalAppSettings.current
     val connection by model.connections.state.collectAsStateWithLifecycle()
     val forwardAudio by model.connections.forwardAudio.collectAsStateWithLifecycle()
-    val autoConnect by model.wirelessAuto.enabled.collectAsStateWithLifecycle()
+    val routes by model.connections.options.collectAsStateWithLifecycle()
+    val persistLogs by model.connections.persistLogs.collectAsStateWithLifecycle()
+    val approvedCars by model.wirelessAuto.cars.collectAsStateWithLifecycle()
     val cache by model.lyricsCache.collectAsStateWithLifecycle()
     val clearing by model.clearingLyrics.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val app = context.applicationContext as VeloceApplication
+    val wallpaper by app.wallpaper.version.collectAsStateWithLifecycle()
+    val persistLyrics by app.lyrics.persistLyrics.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val photoError = stringResource(R.string.wallpaper_failed)
+    val photo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val installed = withContext(Dispatchers.IO) { runCatching { app.wallpaper.set(uri) }.isSuccess }
+            if (!installed) message(photoError)
+        }
+    }
+    val routeSummary = connection.route?.let { route ->
+        stringResource(R.string.connection_route, route, connection.detail)
+    }
     var backgroundLocation by remember { mutableStateOf(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         backgroundLocation = context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -67,8 +90,9 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
     val bluetoothPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var advanced by rememberSaveable { mutableStateOf(false) }
     var manageApps by rememberSaveable { mutableStateOf(false) }
+    @Suppress("DEPRECATION")
     val version = remember(context) {
-        context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0)).versionName.orEmpty()
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
     }
     LaunchedEffect(Unit) { model.refreshLyricsCache() }
 
@@ -99,20 +123,88 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
                 PanelDivider()
                 SettingsToggle(stringResource(R.string.artwork_background), stringResource(R.string.artwork_background_detail),
                     settings.artworkBackground, { checked -> model.settings.update { it.copy(artworkBackground = checked) } })
+                PanelDivider()
+                SettingsRow(stringResource(R.string.car_wallpaper), stringResource(R.string.car_wallpaper_detail), CarSymbol.Palette,
+                    onClick = { photo.launch(arrayOf("image/*")) })
+                if (wallpaper > 0) {
+                    PanelDivider()
+                    SettingsRow(stringResource(R.string.remove_wallpaper), onClick = { scope.launch { withContext(Dispatchers.IO) { app.wallpaper.clear() } } })
+                }
+            }
+        }
+        item { SectionLabel(stringResource(R.string.car_display)) }
+        item {
+            PhonePanel {
+                CarDataOptions(model)
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.map_rotary), stringResource(R.string.map_rotary_detail), settings.mapRotary,
+                    { checked -> model.settings.update { it.copy(mapRotary = checked) } })
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.turn_edge), stringResource(R.string.turn_edge_detail), settings.turnEdge,
+                    { checked -> model.settings.update { it.copy(turnEdge = checked) } })
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.place_tiles), stringResource(R.string.place_tiles_detail), settings.placeTiles,
+                    { checked -> model.settings.update { it.copy(placeTiles = checked) } })
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.cluster_maps), stringResource(R.string.cluster_maps_detail), settings.clusterMaps,
+                    { checked -> model.settings.update { it.copy(clusterMaps = checked) } })
+                PanelDivider()
+                SettingsRow(stringResource(R.string.display_overrides), stringResource(R.string.display_reconnect), CarSymbol.Settings,
+                    onClick = { dialog = "display" })
+                PanelDivider()
+                OptionMenu(stringResource(R.string.side_player_size), SidePlayerSize.entries, settings.sidePlayerSize, {
+                    when (it) {
+                        SidePlayerSize.COMPACT -> R.string.side_player_compact
+                        SidePlayerSize.BALANCED -> R.string.side_player_balanced
+                        SidePlayerSize.WIDE -> R.string.side_player_wide
+                    }
+                }, { size -> model.settings.update { it.copy(sidePlayerSize = size) } })
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.side_player_left), stringResource(R.string.side_player_left_detail),
+                    settings.sidePlayerLeft, { left -> model.settings.update { it.copy(sidePlayerLeft = left) } })
             }
         }
         item { SectionLabel(stringResource(R.string.connection_and_audio)) }
         item {
             PhonePanel {
-                SettingsToggle(stringResource(R.string.wireless_auto_connect), stringResource(
-                    if (model.connections.lastWireless == null) R.string.auto_connect_needs_car else R.string.auto_connect_detail),
-                    autoConnect, { configureAutoConnect() }, enabled = model.connections.lastWireless != null)
+                if (routeSummary != null) {
+                    SettingsRow(stringResource(R.string.connection_status), routeSummary, CarSymbol.Connection)
+                    PanelDivider()
+                }
+                SettingsToggle(stringResource(R.string.usb_connection), stringResource(R.string.usb_instructions), routes.cable,
+                    { checked -> model.connections.updateOptions { it.copy(cable = checked) } }, enabled = !connection.active)
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.wireless_connection), stringResource(R.string.wireless_instructions), routes.wireless,
+                    { checked -> model.connections.updateOptions { it.copy(wireless = checked) } }, enabled = !connection.active)
+                PanelDivider()
+                OptionMenu(stringResource(R.string.connection_priority), ConnectionPriority.entries, routes.priority,
+                    { if (it == ConnectionPriority.CABLE) R.string.usb_connection else R.string.wireless_connection },
+                    { priority -> model.connections.updateOptions { it.copy(priority = priority) } }, enabled = routes.cable && routes.wireless && !connection.active)
+                PanelDivider()
+                SettingsRow(stringResource(R.string.wireless_auto_connect), stringResource(R.string.companion_summary, approvedCars.size),
+                    CarSymbol.Car, configureAutoConnect, enabled = routes.wireless)
                 PanelDivider()
                 SettingsToggle(stringResource(R.string.forward_audio), stringResource(when {
                     connection.active -> R.string.audio_change_disconnected
                     forwardAudio -> R.string.forward_audio_description
                     else -> R.string.bluetooth_audio_description
                 }), forwardAudio, model.connections::setForwardAudio, enabled = !connection.active)
+                if (connection.lastCarKey != null) {
+                    PanelDivider()
+                    OptionMenu(stringResource(R.string.last_car_audio), listOf(null, true, false), connection.carAudioOverride, {
+                        when (it) { true -> R.string.forward_audio; false -> R.string.bluetooth_settings; null -> R.string.use_default }
+                    }, model.connections::setCarAudio, enabled = !connection.active)
+                }
+                PanelDivider()
+                SettingsRow(stringResource(R.string.audio_reset), stringResource(R.string.audio_reset_detail),
+                    onClick = { dialog = "audio_reset" }, enabled = !connection.active)
+                PanelDivider()
+                SettingsRow(stringResource(R.string.projection_identity), stringResource(R.string.identity_detail), CarSymbol.Connection,
+                    onClick = { dialog = "identity" })
+                PanelDivider()
+                SettingsRow(stringResource(R.string.calls), stringResource(R.string.call_settings_detail), CarSymbol.Phone, onClick = {
+                    context.startActivity(Intent(context, ch.broillet.veloce.calls.DialerActivity::class.java))
+                })
                 PanelDivider()
                 SettingsRow(stringResource(R.string.bluetooth_settings), connection.audioRoute.takeIf { it.isNotBlank() },
                     CarSymbol.Wireless, openBluetooth)
@@ -145,6 +237,22 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
                 SettingsToggle(stringResource(R.string.notification_banners), stringResource(R.string.notification_banners_detail),
                     settings.notificationBanners, { checked -> model.settings.update { it.copy(notificationBanners = checked) } })
                 PanelDivider()
+                SettingsRow(stringResource(R.string.notice_filters), onClick = { dialog = "notice_filters" })
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.phone_navigation), stringResource(R.string.phone_navigation_detail), settings.phoneNavigation,
+                    { checked -> model.settings.update { it.copy(phoneNavigation = checked) } })
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.media_autoplay), stringResource(R.string.media_autoplay_detail), settings.autoplay,
+                    { checked -> model.settings.update { it.copy(autoplay = checked) } })
+                PanelDivider()
+                SettingsToggle(stringResource(R.string.persist_lyrics), stringResource(R.string.persist_lyrics_detail), persistLyrics, { checked ->
+                    scope.launch {
+                        val changed = withContext(Dispatchers.IO) { runCatching { app.lyrics.setPersistLyrics(checked) }.isSuccess }
+                        model.refreshLyricsCache()
+                        if (!changed) message(failedMessage)
+                    }
+                })
+                PanelDivider()
                 SettingsRow(stringResource(R.string.lyrics_cache),
                     pluralStringResource(R.plurals.lyrics_cache_size, cache.count, cache.count, Formatter.formatShortFileSize(context, cache.bytes)), CarSymbol.Lyrics,
                     onClick = { dialog = "cache" }, enabled = !clearing, trailing = {
@@ -153,6 +261,8 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
                     })
             }
         }
+        item { SectionLabel(stringResource(R.string.day_overview)) }
+        item { OverviewSettings(model) }
         item { SectionLabel(stringResource(R.string.tools_and_support)) }
         item {
             PhonePanel {
@@ -160,7 +270,17 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
                 PanelDivider()
                 SettingsRow(stringResource(R.string.share_diagnostics), stringResource(R.string.diagnostics_description), CarSymbol.Connection, shareDiagnostics)
                 PanelDivider()
+                SettingsToggle(stringResource(R.string.persist_logs), stringResource(R.string.persist_logs_detail), persistLogs, model.connections::setPersistLogs)
+                PanelDivider()
+                SettingsRow(stringResource(R.string.clear_logs), onClick = { dialog = "clear_logs" })
+                PanelDivider()
                 SettingsRow(stringResource(R.string.review_setup), symbol = CarSymbol.Refresh, onClick = setup)
+                PanelDivider()
+                SettingsRow(stringResource(R.string.setup_help), symbol = CarSymbol.Info, onClick = { dialog = "help" })
+                PanelDivider()
+                SettingsRow(stringResource(R.string.cockpit_home), stringResource(R.string.cockpit_home_detail), CarSymbol.Home, onClick = {
+                    runCatching { context.startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
+                })
                 PanelDivider()
                 Column(Modifier.animateContentSize()) {
                     SettingsRow(stringResource(R.string.audio_adb_setup), stringResource(R.string.advanced_audio_detail),
@@ -187,6 +307,37 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
     }
     if (manageApps) CarAppsSheet(model) { manageApps = false }
     when (dialog) {
+        "identity" -> ProjectionIdentityDialog(model) { dialog = null }
+        "help" -> LocalHelpDialog(openBluetooth, openMediaAccess) { dialog = null }
+        "display" -> CarDisplayDialog(settings.carDisplay, { dialog = null }) { display ->
+            model.settings.update { it.copy(carDisplay = display) }
+            dialog = null
+        }
+        "notice_filters" -> AlertDialog(onDismissRequest = { dialog = null }, title = { Text(stringResource(R.string.notice_filters)) },
+            text = { Column {
+                NoticeKind.entries.forEach { kind ->
+                    val title = when (kind) {
+                        NoticeKind.MESSAGE -> R.string.notice_messages
+                        NoticeKind.MISSED_CALL -> R.string.notice_missed_calls
+                        NoticeKind.ALARM -> R.string.notice_alarms
+                        NoticeKind.REMINDER -> R.string.notice_reminders
+                        NoticeKind.OTHER -> R.string.notice_other
+                    }
+                    SettingsToggle(stringResource(title), "", kind in settings.noticeKinds, { enabled ->
+                        model.settings.update { it.copy(noticeKinds = if (enabled) it.noticeKinds + kind else it.noticeKinds - kind) }
+                    })
+                }
+            } }, confirmButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.done)) } })
+        "audio_reset", "clear_logs" -> {
+            val reset = dialog == "audio_reset"
+            AlertDialog(onDismissRequest = { dialog = null }, title = { Text(stringResource(if (reset) R.string.audio_reset else R.string.clear_logs)) },
+                text = { Text(stringResource(if (reset) R.string.audio_reset_detail else R.string.clear_logs_detail)) },
+                confirmButton = { TextButton(onClick = {
+                    if (reset) model.connections.resetAudioModes() else model.connections.clearLogs()
+                    dialog = null
+                }) { Text(stringResource(if (reset) R.string.apply else R.string.clear_logs)) } },
+                dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) } })
+        }
         "bluetooth_address" -> AlertDialog(onDismissRequest = { dialog = null },
             title = { Text(stringResource(R.string.phone_bluetooth_address)) },
             text = {

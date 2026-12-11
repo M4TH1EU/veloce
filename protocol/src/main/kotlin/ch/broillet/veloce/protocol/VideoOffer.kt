@@ -1,6 +1,11 @@
 package ch.broillet.veloce.protocol
 
 import java.io.IOException
+import kotlin.math.abs
+
+enum class VideoPreference(internal val targetPixels: Int, internal val lowLoad: Boolean = false) {
+    AUTO(1280 * 720), LOW_LOAD(800 * 480, true), SMALL(800 * 480), HD(1280 * 720), FULL_HD(1920 * 1080)
+}
 
 data class VideoInsets(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     companion object {
@@ -50,7 +55,26 @@ class VideoOffer(discovery: Proto) {
     private val touchscreen = inputService?.messages(2)?.firstOrNull { it.number(4) == 0L }
     private val touchWidth = touchscreen?.number(1)?.takeIf { it in 1..65535 }?.toInt()
     private val touchHeight = touchscreen?.number(2)?.takeIf { it in 1..65535 }?.toInt()
-    val modes = Proto(checkNotNull(video.bytes(3))).messages(4).mapIndexedNotNull { index, config ->
+    val modes = readVideoModes(Proto(checkNotNull(video.bytes(3))), touchWidth, touchHeight)
+
+    fun choose(indices: List<Int>, preference: VideoPreference = VideoPreference.AUTO): VideoMode = modes.filter { it.index in indices }
+        .minWithOrNull(compareBy({ abs(it.width * it.height - preference.targetPixels) }, { if (preference.lowLoad) it.fps else 0 }))
+        ?: throw IOException("The car offered no supported H.264 video configuration")
+
+    internal fun updateUi(mode: VideoMode, ui: Proto): VideoMode {
+        if (ui.bytes(1) == null) return mode
+        val margins = displayInsets(ui, mode.width, mode.height) ?: VideoInsets.centered(mode.cropX, mode.cropY)
+        return mode.copy(insets = margins, touchWidth = touchWidth ?: (mode.width - margins.left - margins.right),
+            touchHeight = touchHeight ?: (mode.height - margins.top - margins.bottom))
+    }
+
+    companion object {
+        val SUPPORTED_KEYS = setOf(3, 4, 5, 6, 19, 20, 21, 22, 23, 66, 84, 85, 87, 88, 126, 127, 219, 231, 65536, 65541)
+    }
+}
+
+internal fun readVideoModes(sink: Proto, touchWidth: Int? = null, touchHeight: Int? = null): List<VideoMode> =
+    sink.messages(4).mapIndexedNotNull { index, config ->
         val dimensions = when (config.number(1).toInt()) {
             1 -> 800 to 480
             2 -> 1280 to 720
@@ -72,19 +96,3 @@ class VideoOffer(discovery: Proto) {
             touchHeight ?: (dimensions.second - margins.top - margins.bottom),
             margins, config.number(8).takeIf { it in 5_000..20_000 }?.toInt() ?: 10_000)
     }
-
-    fun choose(indices: List<Int>): VideoMode = modes.filter { it.index in indices }
-        .minByOrNull { kotlin.math.abs(it.width * it.height - 1280 * 720) }
-        ?: throw IOException("The car offered no supported H.264 video configuration")
-
-    internal fun updateUi(mode: VideoMode, ui: Proto): VideoMode {
-        if (ui.bytes(1) == null) return mode
-        val margins = displayInsets(ui, mode.width, mode.height) ?: VideoInsets.centered(mode.cropX, mode.cropY)
-        return mode.copy(insets = margins, touchWidth = touchWidth ?: (mode.width - margins.left - margins.right),
-            touchHeight = touchHeight ?: (mode.height - margins.top - margins.bottom))
-    }
-
-    companion object {
-        val SUPPORTED_KEYS = setOf(3, 4, 19, 20, 21, 22, 23, 66, 84, 85, 87, 88, 126, 127, 219, 231, 65536, 65541)
-    }
-}

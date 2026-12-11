@@ -32,6 +32,7 @@ car-app = { module = "androidx.car.app:app", version.ref = "car-app" }
 car-projected = { module = "androidx.car.app:app-projected", version.ref = "car-app" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
+media-compat = { module = "androidx.media:media", version = "1.7.0" }
 palette = { module = "androidx.palette:palette", version.ref = "palette" }
 yaml = { module = "org.snakeyaml:snakeyaml-engine", version.ref = "yaml" }
 
