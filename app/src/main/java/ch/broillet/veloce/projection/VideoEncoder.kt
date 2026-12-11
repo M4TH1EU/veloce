@@ -16,6 +16,7 @@ class VideoEncoder(mode: VideoMode, wireless: Boolean, private val session: CarS
     private val failure: (Exception) -> Unit, private val redraw: () -> Unit = {}) : Closeable {
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     private var drain: Thread? = null
+    private val bitRate = (mode.width * mode.height * if (wireless) 3 else 5).coerceIn(1_500_000, 8_000_000)
     @Volatile private var running = true
     val surface: Surface
     val description: String get() = "${codec.name}, hardware=${codec.codecInfo.isHardwareAccelerated}"
@@ -26,9 +27,9 @@ class VideoEncoder(mode: VideoMode, wireless: Boolean, private val session: CarS
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, mode.width, mode.height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                setInteger(MediaFormat.KEY_BIT_RATE, (mode.width * mode.height * if (wireless) 3 else 5).coerceIn(1_500_000, 8_000_000))
+                setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, mode.fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 10)
                 setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, mode.fps.toFloat())
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
             }
@@ -52,6 +53,7 @@ class VideoEncoder(mode: VideoMode, wireless: Boolean, private val session: CarS
                 val started = System.nanoTime()
                 var lastFrame = started
                 var lastRedraw = started
+                var lastKeyRequest = started
                 var receivedFrame = false
                 while (running) {
                     val index = codec.dequeueOutputBuffer(info, 50_000)
@@ -74,11 +76,17 @@ class VideoEncoder(mode: VideoMode, wireless: Boolean, private val session: CarS
                             } else {
                                 receivedFrame = true
                                 lastFrame = System.nanoTime()
-                                session.videoFrame(bytes, info.presentationTimeUs, info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0)
+                                session.videoFrame(bytes, info.presentationTimeUs,
+                                    info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0, waitForCredit = false)
                             }
                         }
                     }
                     val now = System.nanoTime()
+                    if (now - lastKeyRequest >= TimeUnit.MILLISECONDS.toNanos(250) && session.wantsVideoKeyFrame()) {
+                        lastKeyRequest = now
+                        keyFrame()
+                        redraw()
+                    }
                     if (now - lastFrame >= TimeUnit.SECONDS.toNanos(1) && now - lastRedraw >= TimeUnit.SECONDS.toNanos(1)) {
                         lastRedraw = now
                         redraw()
@@ -94,6 +102,12 @@ class VideoEncoder(mode: VideoMode, wireless: Boolean, private val session: CarS
 
     @Synchronized fun keyFrame() {
         if (running) runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) }) }
+    }
+
+    @Synchronized fun reduceBitrate(hot: Boolean) {
+        if (!running) return
+        val target = if (hot) maxOf(1_000_000, bitRate / 2) else bitRate
+        runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, target) }) }
     }
 
     @Synchronized override fun close() {

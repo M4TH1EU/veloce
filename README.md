@@ -59,6 +59,13 @@ car telemetry, cluster forwarding, notification replies, and read-aloud are abse
 Hardware requests receive explicit unsupported results.
 Navigation speech and calls are separate from playback capture.
 
+## Network use
+
+Veloce downloads the default projection certificate from a pinned aasdk revision on
+GitHub when requested. Artwork may load from URLs supplied by your media app. When
+lyrics are open, track metadata is sent to BetterLyrics, LRCLIB, or KuGou to find a
+match. Connection logs stay on the phone unless you share them.
+
 ## Project
 
 - `app/`: Android UI, transports, projection, app hosting, media, and notifications.

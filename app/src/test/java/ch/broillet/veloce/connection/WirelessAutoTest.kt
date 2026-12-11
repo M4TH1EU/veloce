@@ -53,4 +53,18 @@ class WirelessAutoTest {
         auto.appeared(address)
         assertNull(shadowOf(context).nextStartedService)
     }
+
+    @Test fun aRecentlyInterruptedDriveIsRecoveredOnceWithoutANewBluetoothEvent() {
+        val manager = context.getSystemService(CompanionDeviceManager::class.java)
+        shadowOf(manager).addAssociation(address)
+        context.getSharedPreferences("wireless_auto", Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", true).putString("address", address).commit()
+        File(context.noBackupFilesDir, "projection.p12").writeBytes(byteArrayOf(1))
+        WirelessAuto(context, Connections(context)).rememberDrive(address)
+        val restarted = WirelessAuto(context, Connections(context))
+        restarted.recoverDrive()
+        assertEquals(address, shadowOf(context).nextStartedService.getStringExtra("wireless"))
+        restarted.recoverDrive()
+        assertNull(shadowOf(context).nextStartedService)
+    }
 }

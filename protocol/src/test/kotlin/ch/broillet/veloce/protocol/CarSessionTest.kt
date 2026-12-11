@@ -98,6 +98,10 @@ class CarSessionTest {
             val version = read()
             assertEquals(2, version.second)
             assertArrayEquals(byteArrayOf(0, 1, 0, 7, 0, 0), version.third)
+            send(0, 1, byteArrayOf(0, 1, 0, 6), encrypted = false)
+            val secondVersion = read()
+            assertEquals(2, secondVersion.second)
+            assertArrayEquals(version.third, secondVersion.third)
             TestIdentity.handshake(client, { send(0, 3, it, encrypted = false) }, {
                 val handshake = read(); assertEquals(3, handshake.second); handshake.third
             })

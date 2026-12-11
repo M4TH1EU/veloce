@@ -86,8 +86,8 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     val notifications = app.notifications
     val notices by notifications.notices.collectAsStateWithLifecycle()
     val density = LocalDensity.current
-    val displayWidth = with(density) { (spec.width - spec.cropX).toDp() }
-    val displayHeight = with(density) { (spec.height - spec.cropY).toDp() }
+    val displayWidth = with(density) { ((spec.width - spec.insets.left - spec.insets.right) * spec.aspectScale).toDp() }
+    val displayHeight = with(density) { (spec.height - spec.insets.top - spec.insets.bottom).toDp() }
     val canSplit = displayWidth >= 800.dp && displayHeight >= 420.dp && displayWidth > displayHeight
     val workspace = remember(context, navigation, canSplit) {
         CarWorkspace(context, navigation, app.connections::log, canSplit)
@@ -158,8 +158,10 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
             else -> null
         }
     }
-    val horizontal = with(LocalDensity.current) { (spec.cropX / 2).toDp() }
-    val vertical = with(LocalDensity.current) { (spec.cropY / 2).toDp() }
+    val safeArea = with(density) {
+        PaddingValues.Absolute(left = (spec.insets.left * spec.aspectScale).toDp(), top = spec.insets.top.toDp(),
+            right = (spec.insets.right * spec.aspectScale).toDp(), bottom = spec.insets.bottom.toDp())
+    }
     val mapVisible = appVisible && selectedHost != null && selectedHost.error == null &&
         (selectedHost.template.hasMapSurface() || navigation.dashboard)
     val mapScene = remember(host) { MapScene() }
@@ -182,7 +184,7 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
             if (!mapBackdrop && LocalAppSettings.current.artworkBackground && album != null) {
                 AlbumBackdrop(album, Modifier.fillMaxSize(), radius = if (playerVisible) 48.dp else 80.dp, subdued = !playerVisible)
             }
-            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = horizontal, vertical = vertical)) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(safeArea)) {
                 val splitVisible = canSplit && navigation.dashboard && mapVisible
                 val mediaWidth = ((maxWidth - 112.dp) * .32f).coerceIn(264.dp, 340.dp)
                 val showPill = !playerVisible && currentTrack != null && !splitVisible

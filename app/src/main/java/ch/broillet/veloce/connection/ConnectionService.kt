@@ -7,11 +7,20 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Build
 import android.hardware.usb.UsbAccessory
+import android.hardware.usb.UsbManager
 import android.media.AudioManager
+import android.media.session.MediaSession
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
@@ -28,6 +37,7 @@ import ch.broillet.veloce.projection.VideoEncoder
 import ch.broillet.veloce.protocol.CarLink
 import ch.broillet.veloce.protocol.CarSession
 import ch.broillet.veloce.protocol.CarSessionEvents
+import ch.broillet.veloce.protocol.DiscoveryIdentity
 import ch.broillet.veloce.protocol.AudioSink
 import ch.broillet.veloce.protocol.Proto
 import ch.broillet.veloce.protocol.VideoMode
@@ -45,6 +55,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.UUID
 
@@ -52,9 +64,17 @@ class ConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val app get() = application as VeloceApplication
     private var current: Attempt? = null
+    private val usbDetached = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != UsbManager.ACTION_USB_ACCESSORY_DETACHED) return
+            val accessory = intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java) ?: return
+            current?.accessoryDetached(accessory)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        registerReceiver(usbDetached, IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED), RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("car_connection", getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW))
     }
@@ -119,13 +139,14 @@ class ConnectionService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(usbDetached)
         current?.stop()
         if (app.connections.state.value.active) app.connections.update("Disconnected", false)
         scope.cancel()
         super.onDestroy()
     }
 
-    private inner class Attempt(usb: UsbAccessory?, private val address: String?) : CarSessionEvents {
+    private inner class Attempt(private val usb: UsbAccessory?, private val address: String?) : CarSessionEvents {
         private val closed = AtomicBoolean(false)
         val finished: Boolean get() = closed.get()
         private val failed = AtomicBoolean(false)
@@ -145,6 +166,18 @@ class ConnectionService : Service() {
         val id = UUID.randomUUID().toString()
         private var audioSink: AudioSink? = null
         private var capture: PlaybackCapture? = null
+        private var mediaWatch: Job? = null
+        private var interruptedMedia: MediaSession.Token? = null
+        private var driveHeartbeat: Job? = null
+        private var pausedOnDisconnect = false
+        private var userDisconnected = false
+        private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+        private val compatibility = getSharedPreferences("head_unit_compatibility", MODE_PRIVATE)
+        private val carKey = (address ?: runCatching { usb?.serial }.getOrNull())?.takeIf { it.isNotBlank() }?.let(::fingerprint)
+        @Volatile private var videoCompatibilityKey = carKey
+        private val discoveryKey = "full_discovery.${carKey ?: "usb_without_serial"}"
+        private val fullDiscovery = compatibility.getBoolean(discoveryKey, false)
+        private val discoveryRecorded = AtomicBoolean(false)
         private var audioGeneration = 0
         private var locationEnabled = false
         private val wakeLock = getSystemService(PowerManager::class.java)
@@ -180,7 +213,10 @@ class ConnectionService : Service() {
                     val opened = usbConnector?.open() ?: checkNotNull(wireless).open()
                     link = opened
                     if (closed.get()) { opened.close(); return@withContext }
-                    val active = CarSession(opened, tls, this@Attempt, app.connections.forwardAudio.value)
+                    val active = CarSession(opened, tls, this@Attempt, app.connections.forwardAudio.value,
+                        discoveryIdentity = if (fullDiscovery) discoveryIdentity() else null,
+                        recoverStaleCable = usbConnector != null,
+                        pauseVideoOnFocusLoss = { videoCompatibilityKey?.let { compatibility.getBoolean("pause_video.$it", false) } == true })
                     session = active
                     app.connections.audio(if (app.connections.forwardAudio.value) "Negotiating car audio" else "Bluetooth audio · select the real car in Android's media output settings", request = null, capturing = false)
                     if (closed.get()) { active.close(); return@withContext }
@@ -194,6 +230,7 @@ class ConnectionService : Service() {
                         }
                     }
                     active.run()
+                    if (!closed.get() && !pausedOnDisconnect && active.recentlyRestartedVideo) rememberVideoResumeFailure()
                 }
             } catch (_: CancellationException) {
                 // Service shutdown closes the transport before cancelling its coroutine.
@@ -215,6 +252,55 @@ class ConnectionService : Service() {
 
         override fun diagnostic(detail: String) = app.connections.log(detail)
 
+        override fun headUnit(make: String, model: String, year: String, headUnitModel: String) {
+            if (make.isBlank() && model.isBlank() && headUnitModel.isBlank()) return
+            val description = listOf(make, model, year, headUnitModel).filter { it.isNotBlank() }.joinToString(" · ")
+            if (videoCompatibilityKey == null) videoCompatibilityKey = fingerprint(description)
+            app.connections.log("Head unit: $description")
+        }
+
+        @SuppressLint("MissingPermission")
+        override fun pairedPhoneAddress(carAddress: String): String? {
+            if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                app.connections.log("Car Bluetooth identification requires Nearby devices access")
+                return null
+            }
+            val bonded = runCatching {
+                getSystemService(BluetoothManager::class.java).adapter?.bondedDevices?.any { it.address.equals(carAddress, true) }
+            }.getOrNull() == true
+            if (!bonded) {
+                app.connections.log("If the car keeps its own screen, pair it with the phone over Bluetooth first")
+                return null
+            }
+            return app.connections.phoneBluetoothAddress?.also { app.connections.log("Identifying the already-paired phone to the car") }
+                ?: run { app.connections.log("Car may need the phone's Bluetooth address from Settings"); null }
+        }
+
+        private fun fingerprint(value: String): String = MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray()).joinToString("") { byte -> "%02x".format(byte) }
+
+        override fun discoveryUnanswered() {
+            if (!discoveryRecorded.compareAndSet(false, true) || closed.get()) return
+            compatibility.edit().putBoolean(discoveryKey, !fullDiscovery).apply()
+            app.connections.log("No reply to service discovery; the next connection will try the alternate request")
+        }
+
+        private fun discoveryIdentity(): DiscoveryIdentity {
+            val icon = getDrawable(R.drawable.ic_veloce_mark) ?: return DiscoveryIdentity(Build.MODEL, emptyList())
+            val images = listOf(48, 96, 144).map { size ->
+                val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                try {
+                    icon.setBounds(0, 0, size, size)
+                    icon.draw(Canvas(bitmap))
+                    ByteArrayOutputStream().use { output ->
+                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+                        output.toByteArray()
+                    }
+                } finally { bitmap.recycle() }
+            }
+            return DiscoveryIdentity(Build.MODEL, images)
+        }
+
         override fun audio(sink: AudioSink) { scope.launch {
             if (closed.get()) return@launch
             audioSink = sink
@@ -225,10 +311,13 @@ class ConnectionService : Service() {
 
         override fun audioFocus(state: Int) { scope.launch {
             if (closed.get() || capture == null) return@launch
-            if (state == 3) {
-                val manager = getSystemService(AudioManager::class.java)
-                manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
-                manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            when (state) {
+                3 -> { interruptedMedia = null; pauseMedia() }
+                5 -> if (interruptedMedia == null) interruptedMedia = runCatching { app.media.pauseForCar() }.getOrNull()
+                1, 2, 6 -> {
+                    interruptedMedia?.let(app.media::resumeAfterCarInterruption)
+                    interruptedMedia = null
+                }
             }
             app.connections.audio(when (state) {
                 1, 2, 6 -> "Forwarding media to the car"
@@ -259,6 +348,14 @@ class ConnectionService : Service() {
                 capture = sharing
                 app.connections.audio("Starting playback capture", capturing = true)
                 sharing.start(intent.getIntExtra("result", 0), result)
+                mediaWatch = scope.launch {
+                    var playing = app.media.nowPlaying.value?.playing == true
+                    app.media.nowPlaying.collect { track ->
+                        val active = track?.playing == true
+                        if (active && !playing) sink.resumeAfterSourceLoss()
+                        playing = active
+                    }
+                }
             } catch (error: Exception) {
                 stopAudio()
                 app.connections.audio("Could not start audio: ${error.message}", capturing = false)
@@ -267,6 +364,9 @@ class ConnectionService : Service() {
 
         fun stopAudio() {
             audioGeneration++
+            mediaWatch?.cancel()
+            mediaWatch = null
+            interruptedMedia = null
             capture?.close()
             capture = null
             if (!closed.get()) {
@@ -276,9 +376,15 @@ class ConnectionService : Service() {
         }
 
         suspend fun disconnect() {
+            userDisconnected = true
+            pauseAtEndOfDrive()
             stopAudio()
             withContext(Dispatchers.IO) { runCatching { session?.disconnect() } }
             stop()
+        }
+
+        fun accessoryDetached(accessory: UsbAccessory) {
+            if (usb == accessory) stop()
         }
 
         override fun video(mode: VideoMode) {
@@ -296,16 +402,31 @@ class ConnectionService : Service() {
                     val prepared = checkNotNull(unowned)
                     encoder = prepared
                     unowned = null
+                    val power = getSystemService(PowerManager::class.java)
+                    val listener = PowerManager.OnThermalStatusChangedListener { thermal ->
+                        prepared.reduceBitrate(thermal >= PowerManager.THERMAL_STATUS_SEVERE)
+                    }
+                    runCatching {
+                        power.addThermalStatusListener(mainExecutor, listener)
+                        thermalListener = listener
+                        listener.onThermalStatusChanged(power.currentThermalStatus)
+                    }
                     app.connections.log("Video encoder: ${prepared.description}; density=${mode.density}, crop=${mode.cropX}x${mode.cropY}")
                     val spec = ScreenSpec(mode.width, mode.height, mode.density, mode.cropX, mode.cropY,
-                        mode.touchWidth, mode.touchHeight)
+                        mode.touchWidth, mode.touchHeight, mode.insets, mode.pixelAspectE4, mode.fps)
                     window = ProjectedWindow(this@ConnectionService, prepared.surface, spec,
-                        { navigation.back(::exit) }, navigation::home, buttons) {
-                        CarLauncher(spec, apps, navigation, app.media, ::exit)
+                        { navigation.back(::exit) }, navigation::home, buttons) { screen ->
+                        CarLauncher(screen, apps, navigation, app.media, ::exit)
                     }
                     prepared.start()
                     startedVideo = true
                     app.connections.projecting()
+                    if (address != null) driveHeartbeat = scope.launch {
+                        while (isActive && !closed.get()) {
+                            app.wirelessAuto.rememberDrive(address)
+                            delay(30_000)
+                        }
+                    }
                     status("Projecting launcher · ${mode.width} × ${mode.height}")
                 } catch (_: CancellationException) {
                     // A disconnect may arrive while the encoder is being prepared.
@@ -319,10 +440,17 @@ class ConnectionService : Service() {
                 if (closed.get()) return@launch
                 navigation.projected = projected
                 if (!inputEnabled) window?.cancelInput()
-                if (projected) encoder?.keyFrame()
+                if (projected) { encoder?.keyFrame(); window?.redraw() }
                 status(if (projected) "Car display focus granted" else "Car display returned to native interface")
             }
         }
+
+        override fun videoRefresh(mode: VideoMode) { scope.launch {
+            if (closed.get()) return@launch
+            window?.updateInsets(mode.insets, mode.touchWidth, mode.touchHeight)
+            encoder?.keyFrame()
+            window?.redraw()
+        } }
 
         override fun input(report: Proto) { scope.launch {
             if (!closed.get()) try { window?.input(report) } catch (error: Exception) { failure(error) }
@@ -338,6 +466,8 @@ class ConnectionService : Service() {
 
         override fun failure(error: Exception) {
             if (closed.get() || !failed.compareAndSet(false, true)) return
+            if (session?.awaitingDiscovery == true) discoveryUnanswered()
+            if (session?.recentlyRestartedVideo == true && error is IOException) rememberVideoResumeFailure()
             session?.close()
             scope.launch {
                 if (current === this@Attempt) {
@@ -351,7 +481,12 @@ class ConnectionService : Service() {
 
         fun stop() {
             if (!closed.compareAndSet(false, true)) return
+            driveHeartbeat?.cancel()
+            address?.let(app.wirelessAuto::forgetDrive)
+            pauseAtEndOfDrive()
             stopAudio()
+            thermalListener?.let { getSystemService(PowerManager::class.java).removeThermalStatusListener(it) }
+            thermalListener = null
             buttons.cancel()
             app.connections.audio("Audio disconnected", request = null, capturing = false)
             renderJob?.cancel()
@@ -365,5 +500,34 @@ class ConnectionService : Service() {
             encoder = null
             if (wakeLock.isHeld) wakeLock.release()
         }
+
+        private fun rememberVideoResumeFailure() {
+            val key = videoCompatibilityKey ?: return
+            if (compatibility.getBoolean("pause_video.$key", false)) return
+            compatibility.edit().putBoolean("pause_video.$key", true).apply()
+            app.connections.log("Car ended projection just after video resumed; next drive will keep the video stream open across focus changes")
+        }
+
+        private fun pauseAtEndOfDrive() {
+            if (pausedOnDisconnect || (!startedVideo && capture == null)) return
+            pausedOnDisconnect = true
+            val player = pauseMedia()
+            if (!userDisconnected && player != null) {
+                val connections = app.connections
+                app.media.pauseIfPlaybackReturns(player) { !connections.state.value.active }
+            }
+        }
+
+        private fun pauseMedia(): MediaSession.Token? = runCatching {
+            val player = app.media.pauseForCar()
+            if (player == null && !app.media.isConnected.value) {
+                val manager = getSystemService(AudioManager::class.java)
+                if (manager.isMusicActive) {
+                    manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                    manager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                }
+            }
+            player
+        }.onFailure { app.connections.log("Could not pause media after car audio ended") }.getOrNull()
     }
 }

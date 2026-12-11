@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -34,7 +35,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,6 +46,7 @@ import ch.broillet.veloce.ui.CarTextButton
 import ch.broillet.veloce.ui.LocalGlassOpacity
 import ch.broillet.veloce.ui.carEntrance
 import ch.broillet.veloce.ui.HostNotice
+import ch.broillet.veloce.R
 import kotlinx.coroutines.delay
 
 @Composable
@@ -68,20 +69,25 @@ internal fun CarAppContent(host: CarAppHost, home: () -> Unit, modifier: Modifie
                 mapOverview -> MapOverviewContent(template as? NavigationTemplate, host, Modifier.fillMaxSize(), mapInsets, mapScene)
                 else -> TemplateContent(template, host, Modifier.fillMaxSize(), mapInsets, !headerInToolbar, bottomOverlay, mapScene)
             }
-        }
-        host.alert?.let { alert ->
-            Dialog(onDismissRequest = { host.dismissAlert(AlertCallback.REASON_USER_ACTION) }) {
-                GlassSurface(opacity = .99f) {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            CarGlyph(CarSymbol.Warning, Modifier.size(36.dp), MaterialTheme.colorScheme.primary)
-                            Text(alert.title.text(), style = MaterialTheme.typography.headlineSmall)
+            host.alert?.let { alert ->
+                GlassSurface(Modifier.align(Alignment.TopCenter).padding(mapInsets).widthIn(max = 520.dp).keepMapGesturesOut(),
+                    opacity = 1f) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CarGlyph(CarSymbol.Warning, Modifier.size(32.dp), MaterialTheme.colorScheme.primary)
+                            Text(alert.title.text(), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            GlassIconButton(CarSymbol.Close, stringResource(R.string.dismiss_alert),
+                                { host.dismissAlert(AlertCallback.REASON_USER_ACTION) })
                         }
-                        if (alert.subtitle.text().isNotBlank()) Text(alert.subtitle.text(), style = MaterialTheme.typography.titleMedium)
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            if (alert.actions.isEmpty()) CarTextButton("OK", { host.dismissAlert(AlertCallback.REASON_USER_ACTION) })
-                            else alert.actions.forEach { action ->
-                                ActionButton(action, host) { host.click(action); host.dismissAlert(userInitiated = true) }
+                        if (alert.subtitle.text().isNotBlank()) {
+                            Text(alert.subtitle.text(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (alert.actions.isNotEmpty()) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                alert.actions.forEach { action ->
+                                    ActionButton(action, host) { host.selectAlertAction(alert, action) }
+                                }
                             }
                         }
                     }
@@ -228,6 +234,11 @@ private fun MapTemplateContent(template: Template, host: CarAppHost, modifier: M
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val primary = actions.filter { it.type != Action.TYPE_PAN }.distinct()
+    val ownStop = actions.any {
+        it.title.text().equals("Stop", ignoreCase = true) || it.title.text().equals("Stop navigation", ignoreCase = true) ||
+            it.title.text().equals("End route", ignoreCase = true)
+    }
+    val showStop = navigation != null && host.navigating && !ownStop
     val mapButtons = mapActions.filter { it.type != Action.TYPE_PAN && it !in primary }.distinct()
     val hasPan = (actions + mapActions).any { it.type == Action.TYPE_PAN }
     val setPanning: (Boolean) -> Unit = { enabled ->
@@ -258,18 +269,22 @@ private fun MapTemplateContent(template: Template, host: CarAppHost, modifier: M
         val panelWidth = if (navigation == null) minOf(availableWidth * .56f, 440.dp) else 0.dp
         val actionWidth = minOf(320.dp, (availableWidth - maxOf(navigationWidth.takeIf { navigation != null } ?: 0.dp, panelWidth) - 12.dp).coerceAtLeast(64.dp))
         val actionSize = minOf(64.dp, ((actionWidth - 8.dp * (primary.size - 1).coerceAtLeast(0)) / primary.size.coerceAtLeast(1)).coerceAtLeast(56.dp))
+        val buttonRows = ((maxHeight - insets.calculateTopPadding() - insets.calculateBottomPadding() - topHeight - bottomOverlay - 12.dp) / 72.dp)
+            .toInt().coerceAtLeast(1)
+        val buttonColumns = mapButtons.chunked(buttonRows)
+        val buttonInset = (buttonColumns.size * 76).dp
         val panelStart = start + if (panelWidth > 0.dp) panelWidth + 12.dp else 0.dp
-        val sideWidth = if (navigation != null) maxOf(infoWidth, if (travel != null) travelWidth else 0.dp) else 0.dp
+        val sideWidth = if (navigation != null) maxOf(infoWidth, if (travel != null || showStop) travelWidth else 0.dp) else 0.dp
         val visibleInsets = PaddingValues(
             start = panelStart + if (sideWidth > 0.dp) sideWidth + 12.dp else 0.dp,
             top = insets.calculateTopPadding() + topHeight,
-            end = end + if (mapButtons.isNotEmpty()) 76.dp else 0.dp,
+            end = end + buttonInset,
             bottom = insets.calculateBottomPadding() + bottomOverlay,
         )
         val stableStart = if (navigation != null) maxOf(visibleInsets.calculateStartPadding(direction), start + navigationWidth + 12.dp)
             else visibleInsets.calculateStartPadding(direction)
         val stableInsets = PaddingValues(start = stableStart, top = insets.calculateTopPadding() + maxOf(topHeight, 64.dp),
-            end = end + 76.dp, bottom = insets.calculateBottomPadding() + bottomOverlay)
+            end = end + maxOf(76.dp, buttonInset), bottom = insets.calculateBottomPadding() + bottomOverlay)
         val startPan = { touching = true; if (hasPan && panToggle?.isEnabled != false) setPanning(true) }
         val endPan = { touching = false }
         if (mapScene == null) MapSurface(host, Modifier.fillMaxSize(), visibleInsets, stableInsets, startPan, endPan)
@@ -304,12 +319,19 @@ private fun MapTemplateContent(template: Template, host: CarAppHost, modifier: M
                         }
                     }
                 }
-                Column(Modifier.align(Alignment.BottomEnd).padding(top = topHeight + 12.dp)
-                    .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    mapButtons.forEach { ActionButton(it, host, compact = true) }
+                Row(Modifier.align(Alignment.BottomEnd).padding(top = topHeight + 12.dp, bottom = bottomOverlay),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    buttonColumns.forEach { column ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            column.forEach { ActionButton(it, host, compact = true) }
+                        }
+                    }
                 }
-                if (travel != null) Box(Modifier.align(Alignment.BottomStart).padding(bottom = bottomOverlay).widthIn(max = 340.dp)
-                    .onSizeChanged { travelWidth = with(density) { it.width.toDp() } }) { TravelInfo(travel) }
+                if (travel != null || showStop) Box(Modifier.align(Alignment.BottomStart).padding(bottom = bottomOverlay)
+                    .width(minOf(340.dp, (availableWidth - buttonInset).coerceAtLeast(1.dp)))
+                    .onSizeChanged { travelWidth = with(density) { it.width.toDp() } }) {
+                    TravelInfo(travel, if (showStop) host::stopNavigation else null)
+                }
             }
         }
     }
@@ -347,7 +369,7 @@ private fun MapPanel(template: Template, host: CarAppHost) {
 @Composable
 private fun NavigationInfo(template: NavigationTemplate, host: CarAppHost) {
     if (template.navigationInfo == null) return
-    GlassSurface(Modifier.widthIn(max = 360.dp), RoundedCornerShape(24.dp)) {
+    GlassSurface(Modifier.widthIn(max = 360.dp).keepMapGesturesOut(), RoundedCornerShape(24.dp)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             when (val info = template.navigationInfo) {
                 is RoutingInfo -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -374,16 +396,22 @@ private fun NavigationInfo(template: NavigationTemplate, host: CarAppHost) {
 }
 
 @Composable
-private fun TravelInfo(estimate: TravelEstimate) {
-    GlassSurface {
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                if (estimate.remainingTimeSeconds >= 0) Text("${(estimate.remainingTimeSeconds + 59) / 60} min",
-                    style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-                Text(estimate.remainingDistance.distance(), style = MaterialTheme.typography.titleLarge)
+private fun TravelInfo(estimate: TravelEstimate?, stop: (() -> Unit)?) {
+    GlassSurface(Modifier.fillMaxWidth().keepMapGesturesOut()) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (estimate != null) {
+                    val duration = estimate.remainingTimeSeconds.takeIf { it >= 0 }?.let {
+                        stringResource(R.string.remaining_minutes, (it + 59) / 60)
+                    }
+                    val summary = listOfNotNull(duration, estimate.remainingDistance.distance().takeIf { it.isNotBlank() },
+                        arrivalTime(estimate)).joinToString(" · ")
+                    Text(summary, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (estimate.tripText.text().isNotBlank()) Text(estimate.tripText.text(), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else Text(stringResource(R.string.navigation), style = MaterialTheme.typography.titleLarge)
             }
-            if (estimate.tripText.text().isNotBlank()) Text(estimate.tripText.text(), style = MaterialTheme.typography.titleMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (stop != null) GlassIconButton(CarSymbol.Close, stringResource(R.string.stop_navigation), stop, size = 52.dp)
         }
     }
 }

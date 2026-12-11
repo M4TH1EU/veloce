@@ -2,6 +2,7 @@ package ch.broillet.veloce.connection
 
 import android.content.Context
 import android.content.Intent
+import android.bluetooth.BluetoothAdapter
 import android.hardware.usb.UsbAccessory
 import android.util.Log
 import androidx.core.content.edit
@@ -11,6 +12,9 @@ import kotlinx.coroutines.flow.update
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import android.util.AtomicFile
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 data class ConnectionState(
     val active: Boolean = false,
@@ -35,6 +39,12 @@ class Connections(private val context: Context) {
     val forwardAudio = audioMode.asStateFlow()
     private val lines = ArrayDeque<String>()
     private val logTime = DateTimeFormatter.ofPattern("HH:mm:ss")
+    private val logFile = AtomicFile(context.noBackupFilesDir.resolve("connection-log.txt"))
+    private val previousLog by lazy {
+        runCatching { logFile.openRead().bufferedReader().use { redact(it.readText()) } }.getOrDefault("")
+    }
+    private val logWriter by lazy { Executors.newSingleThreadScheduledExecutor() }
+    private var logPending = false
 
     fun update(detail: String, active: Boolean, error: Boolean = false) {
         log(detail)
@@ -63,6 +73,16 @@ class Connections(private val context: Context) {
 
     fun usb(accessory: UsbAccessory) = start(Intent(context, ConnectionService::class.java).putExtra("usb", accessory))
     val lastWireless: String? get() = preferences.getString("wireless", null)
+    val phoneBluetoothAddress: String? get() = preferences.getString("phone_bluetooth_address", null)
+
+    fun savePhoneBluetoothAddress(value: String): Boolean {
+        val address = value.trim().uppercase(Locale.ROOT)
+        if (address.isNotEmpty() && (!BluetoothAdapter.checkBluetoothAddress(address) ||
+                address in setOf("00:00:00:00:00:00", "02:00:00:00:00:00", "FF:FF:FF:FF:FF:FF"))) return false
+        preferences.edit { putString("phone_bluetooth_address", address.ifEmpty { null }) }
+        return true
+    }
+
     fun wireless(address: String) {
         val canonical = address.uppercase(Locale.ROOT)
         preferences.edit { putString("wireless", canonical) }
@@ -94,10 +114,42 @@ class Connections(private val context: Context) {
     }
 
     @Synchronized fun log(message: String) {
-        Log.i("Veloce", message)
+        val safe = redact(message.lineSequence().firstOrNull().orEmpty()).take(480)
+        Log.i("Veloce", safe)
         if (lines.size == 200) lines.removeFirst()
-        lines.addLast("${LocalTime.now().format(logTime)} $message")
+        lines.addLast("${LocalTime.now().format(logTime)} $safe")
+        if (!logPending) {
+            logPending = true
+            logWriter.schedule(::saveLog, 1, TimeUnit.SECONDS)
+        }
     }
 
-    @Synchronized fun diagnostics(): String = lines.joinToString("\n").ifBlank { "No connection attempts yet." }
+    private fun saveLog() {
+        previousLog.length // Read the previous run before this process replaces it.
+        val snapshot = synchronized(this) {
+            logPending = false
+            lines.joinToString("\n")
+        }
+        runCatching {
+            val stream = logFile.startWrite()
+            try {
+                stream.write(snapshot.toByteArray())
+                logFile.finishWrite(stream)
+            } catch (error: Exception) {
+                logFile.failWrite(stream)
+                throw error
+            }
+        }
+    }
+
+    @Synchronized fun diagnostics(): String = buildString {
+        if (previousLog.isNotBlank()) appendLine("Previous run:\n$previousLog\n")
+        if (lines.isNotEmpty()) append("Current run:\n${lines.joinToString("\n")}")
+    }.ifBlank { "No connection attempts yet." }
+
+    private fun redact(message: String) = PRIVATE_NETWORK_ID.replace(message, "[network address]")
+
+    private companion object {
+        val PRIVATE_NETWORK_ID = Regex("(?i)(?:\\b[0-9a-f]{2}:){5}[0-9a-f]{2}\\b|\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b")
+    }
 }

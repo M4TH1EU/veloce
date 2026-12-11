@@ -17,6 +17,8 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.net.Uri
+import android.net.wifi.WifiManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -57,14 +59,23 @@ class MainActivity : ComponentActivity() {
     }
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (wirelessPermissions.all { permission -> checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED }) chooseCar()
-        else model.connections.update("Wireless needs Bluetooth, nearby Wi-Fi, and local network access", false, true)
+        else {
+            if (model.connections.state.value.active) model.connections.log("Wireless permission not granted")
+            else model.connections.update("Wireless needs Bluetooth, nearby Wi-Fi, and local network access", false, true)
+            if (wirelessPermissions.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED &&
+                    !shouldShowRequestPermissionRationale(it) }) {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            }
+        }
     }
     private val usbEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == usbPermissionAction) {
                 val accessory = intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)
-                if (accessory != null && usb.hasPermission(accessory)) model.connections.usb(accessory)
-                else model.connections.update("USB accessory permission was denied", false, true)
+                if (accessory != null && attachedCar(accessory) && usb.hasPermission(accessory)) model.connections.usb(accessory)
+                else if (!model.connections.state.value.active) {
+                    model.connections.update("USB accessory permission denied or accessory disconnected", false, true)
+                }
             }
         }
     }
@@ -107,18 +118,26 @@ class MainActivity : ComponentActivity() {
 
     private fun handleAccessory(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
-            intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java)?.let(::requestUsb)
+            val accessory = runCatching { intent.getParcelableExtra(UsbManager.EXTRA_ACCESSORY, UsbAccessory::class.java) }.getOrNull()
+            accessory?.let(::requestUsb)
         }
     }
 
     private fun connectUsb() {
-        val accessory = usb.accessoryList?.firstOrNull { it.manufacturer == "Android" &&
-            it.model in listOf("Android Auto", "Android Open Automotive Protocol") }
-        if (accessory == null) model.connections.update("Plug into the car's Android Auto USB port and select Veloce in Android's accessory chooser", false)
-        else requestUsb(accessory)
+        val accessory = usb.accessoryList?.firstOrNull(::carAccessory)
+        if (accessory != null) requestUsb(accessory)
+        else if (!model.connections.state.value.active) {
+            model.connections.update("Plug into the car's Android Auto USB port and select Veloce in Android's accessory chooser", false)
+        }
     }
 
+    private fun carAccessory(accessory: UsbAccessory) = accessory.manufacturer == "Android" &&
+        accessory.model in listOf("Android Auto", "Android Open Automotive Protocol")
+
+    private fun attachedCar(accessory: UsbAccessory) = carAccessory(accessory) && usb.accessoryList?.contains(accessory) == true
+
     private fun requestUsb(accessory: UsbAccessory) {
+        if (!attachedCar(accessory)) return
         if (!model.connections.state.value.identityReady) {
             model.connections.update("Set up the certificate, then reconnect the USB cable", false)
         } else if (usb.hasPermission(accessory)) model.connections.usb(accessory)
@@ -141,15 +160,21 @@ class MainActivity : ComponentActivity() {
     private fun chooseCar() {
         val adapter = getSystemService(BluetoothManager::class.java).adapter
         if (adapter?.isEnabled != true) {
-            model.connections.update("Turn on Bluetooth and Wi-Fi before connecting", false, true)
+            if (!model.connections.state.value.active) model.connections.update("Turn on Bluetooth before connecting", false, true)
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             return
         }
-        val cars = adapter.bondedDevices.sortedBy { it.name ?: it.address }
+        if (!getSystemService(WifiManager::class.java).isWifiEnabled) {
+            if (!model.connections.state.value.active) model.connections.update("Turn on Wi-Fi, then retry wireless projection", false, true)
+            startActivity(Intent(Settings.Panel.ACTION_WIFI))
+            return
+        }
+        val cars = adapter.bondedDevices.map { PairedCar(it.alias ?: it.name ?: "Paired car", it.address) }.sortedBy { it.name }
         if (cars.isEmpty()) {
             model.connections.update("Pair the phone with your car in Android's Bluetooth settings first", false)
             return
         }
-        wirelessCars = cars.map { PairedCar(it.name ?: it.address, it.address) }
+        wirelessCars = cars
     }
 
     private fun openMediaAccess() {

@@ -28,6 +28,7 @@ import ch.broillet.veloce.apps.CarApp
 import ch.broillet.veloce.apps.AppKind
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.Closeable
@@ -65,6 +66,7 @@ class CarAppHost(
     private var visibleArea = Rect()
     private var stableArea = Rect()
     private var alertTimer: Job? = null
+    private val alertCallbacks = Channel<suspend () -> Unit>(8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private var dismissedNotice: String? = null
     private var dismissedAlert: Alert? = null
     var navigating by mutableStateOf(false)
@@ -77,6 +79,16 @@ class CarAppHost(
         private set
     var alert by mutableStateOf<Alert?>(null)
         private set
+
+    init {
+        scope.launch {
+            for (callback in alertCallbacks) {
+                try { callback() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { log("Car app ${app.label}: alert callback did not complete") }
+            }
+        }
+    }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -102,6 +114,7 @@ class CarAppHost(
                 for (ignored in invalidations) {
                     if (!started || !visible) continue
                     val result = request { checkNotNull(manager).getTemplate(it) }
+                    if (!started || !visible) continue
                     template = (result as? TemplateWrapper)?.template ?: error("App did not return a template")
                     log("Car app template: ${template?.javaClass?.simpleName}")
                 }
@@ -125,7 +138,11 @@ class CarAppHost(
     }
 
     private val appHost = object : IAppHost.Stub() {
-        override fun invalidate() = fromApp { invalidations.trySend(Unit) }
+        override fun getInterfaceVersion() = IAppHost.VERSION
+        override fun invalidate() {
+            enforceCaller()
+            invalidations.trySend(Unit)
+        }
         override fun showToast(text: CharSequence, duration: Int) = fromApp {
             val message = text.toString().take(500)
             if (message != dismissedNotice) {
@@ -142,7 +159,7 @@ class CarAppHost(
         }
         override fun sendLocation(location: Location?) { enforceCaller() }
         override fun showAlert(bundle: Bundleable) = fromApp {
-            val incoming = bundle.get() as Alert
+            val incoming = runCatching { bundle.get() as? Alert }.getOrNull() ?: return@fromApp
             if (!visible || template !is NavigationTemplate) {
                 finishAlert(incoming, AlertCallback.REASON_NOT_SUPPORTED)
             } else if (dismissedAlert?.let { it.title == incoming.title && it.subtitle == incoming.subtitle &&
@@ -167,6 +184,7 @@ class CarAppHost(
     }
 
     private val navigationHost = object : INavigationHost.Stub() {
+        override fun getInterfaceVersion() = INavigationHost.VERSION
         override fun navigationStarted() = fromApp {
             if (!navigating) {
                 dismissedNotice = null
@@ -180,6 +198,7 @@ class CarAppHost(
         override fun updateTrip(trip: Bundleable?) { enforceCaller() } // Cluster forwarding is not advertised.
     }
     private val constraints = object : IConstraintHost.Stub() {
+        override fun getInterfaceVersion() = IConstraintHost.VERSION
         override fun getContentLimit(type: Int): Int {
             enforceCaller()
             return when (type) { 1 -> 6; 2 -> 6; 3 -> 3; 4 -> 4; else -> 6 }
@@ -191,11 +210,13 @@ class CarAppHost(
         launch { request { callback.onCarHardwareResult(type, false, Bundleable.create("unsupported"), it.asBinder()) } }
     }
     private val hardware = object : ICarHardwareHost.Stub() {
+        override fun getInterfaceVersion() = ICarHardwareHost.VERSION
         override fun getCarHardwareResult(type: Int, parameters: Bundleable?, callback: ICarHardwareResult) = unsupportedHardware(type, callback)
         override fun subscribeCarHardwareResult(type: Int, parameters: Bundleable?, callback: ICarHardwareResult) = unsupportedHardware(type, callback)
         override fun unsubscribeCarHardwareResult(type: Int, parameters: Bundleable?) { enforceCaller() }
     }
     private val carHost = object : ICarHost.Stub() {
+        override fun getInterfaceVersion() = ICarHost.VERSION
         override fun getHost(type: String): IBinder? {
             enforceCaller()
             if (closed) return null
@@ -301,10 +322,20 @@ class CarAppHost(
         finishAlert(previous, reason)
     }
 
+    fun selectAlertAction(value: Alert, action: Action) {
+        if (alert !== value) return
+        action.onClickDelegate?.let { delegate ->
+            alertCallbacks.trySend { request { delegate.sendClick(it.asDoneCallback()) } }
+        }
+        dismissAlert(userInitiated = true)
+    }
+
     private fun finishAlert(value: Alert, reason: Int?) {
         value.callbackDelegate?.let { delegate ->
-            if (reason != null) event { delegate.sendCancel(reason, it) }
-            event { delegate.sendDismiss(it) }
+            alertCallbacks.trySend {
+                try { if (reason != null) request { delegate.sendCancel(reason, it.asDoneCallback()) } }
+                finally { if (currentCoroutineContext().isActive) request { delegate.sendDismiss(it.asDoneCallback()) } }
+            }
         }
     }
 
@@ -367,6 +398,7 @@ class CarAppHost(
     private suspend fun request(call: (IOnDoneCallback) -> Unit): Any? = try { withTimeout(8_000) {
         val result = CompletableDeferred<Any?>()
         val callback = object : IOnDoneCallback.Stub() {
+            override fun getInterfaceVersion() = IOnDoneCallback.VERSION
             override fun onSuccess(response: Bundleable?) {
                 if (!result.isActive) return
                 try { result.complete(response?.get()) } catch (failure: Exception) { result.completeExceptionally(failure) }
@@ -401,6 +433,9 @@ class CarAppHost(
     override fun close() {
         if (closed) return
         closed = true
+        invalidations.cancel()
+        alertCallbacks.cancel()
+        alert = null
         scope.coroutineContext.cancelChildren()
         val endpoint = remote
         val appNavigation = navigation

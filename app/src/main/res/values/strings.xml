@@ -203,4 +203,12 @@
     <string name="scroll_up">Scroll up</string>
     <string name="scroll_down">Scroll down</string>
     <string name="media_apps">Media apps</string>
+    <string name="background_navigation">Navigation with the phone locked</string>
+    <string name="background_navigation_detail">If maps lose GPS when you connect with the phone locked, open Permissions → Location and choose %1$s. Veloce uses this access during a car connection.</string>
+    <string name="dismiss_alert">Dismiss alert</string>
+    <string name="phone_bluetooth_address">Phone Bluetooth address</string>
+    <string name="phone_bluetooth_address_detail">Optional workaround for a paired car that withholds its screen</string>
+    <string name="phone_bluetooth_address_help">If the car is already paired but stays on its own screen, enter the address from Android Settings → About phone. Leave it empty to clear it.</string>
+    <string name="invalid_bluetooth_address">Enter the phone’s Bluetooth address as six pairs of hexadecimal digits.</string>
+    <string name="save_address">Save</string>
 </resources>

@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.Date
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
@@ -13,6 +15,9 @@ import javax.net.ssl.SSLException
 
 /** Projection embeds TLS records in its own frames; it is not a TLS socket. */
 class TlsEngine(identity: KeyStore, password: CharArray) {
+    private val leaf = identity.aliases().toList().firstNotNullOfOrNull { alias ->
+        (identity.getCertificate(alias) as? X509Certificate)?.takeIf { identity.isKeyEntry(alias) }
+    }
     private val engine: SSLEngine
     private var handshakeInput = ByteArray(0)
     val ready: Boolean @Synchronized get() = engine.handshakeStatus == HandshakeStatus.NOT_HANDSHAKING &&
@@ -28,6 +33,15 @@ class TlsEngine(identity: KeyStore, password: CharArray) {
             enabledProtocols = arrayOf("TLSv1.2")
             beginHandshake()
         }
+    }
+
+    internal fun authenticationError(status: Long): String = when (status) {
+        -23L -> if (leaf?.notBefore?.after(Date()) != false) "The car says the projection certificate is not valid yet"
+            else "The car says the certificate is not valid yet; check the car's date and time"
+        -24L -> if (leaf?.notAfter?.before(Date()) != false) "The car says the projection certificate has expired"
+            else "The car says the certificate has expired; check the car's date and time"
+        -2L, -3L -> "The car rejected the projection certificate"
+        else -> "The car rejected authentication (status $status)"
     }
 
     @Synchronized

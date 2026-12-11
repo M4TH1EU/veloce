@@ -7,9 +7,11 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.UUID
 import kotlin.concurrent.thread
 
 interface CarLink : Closeable {
@@ -28,10 +30,18 @@ interface CarSessionEvents {
     fun audio(sink: AudioSink) {}
     fun audioFocus(state: Int) {}
     fun audioError(detail: String) {}
+    fun discoveryUnanswered() {}
+    fun videoRefresh(mode: VideoMode) {}
+    fun headUnit(make: String, model: String, year: String, headUnitModel: String) {}
+    fun pairedPhoneAddress(carAddress: String): String? = null
 }
 
+data class DiscoveryIdentity(val model: String, val icons: List<ByteArray>)
+
 class CarSession(private val link: CarLink, private val tls: TlsEngine, private val events: CarSessionEvents,
-    private val forwardAudio: Boolean = true) : Closeable {
+    private val forwardAudio: Boolean = true, private val discoveryIdentity: DiscoveryIdentity? = null,
+    private val recoverStaleCable: Boolean = false, private val pauseVideoOnFocusLoss: () -> Boolean = { false },
+) : Closeable {
     private enum class Stage { VERSION, TLS, AUTH, DISCOVERY, CHANNELS }
     private data class Outgoing(val channel: Int, val id: Int, val body: ByteArray, val encrypted: Boolean,
         val control: Boolean, val sent: CountDownLatch? = null, val videoEpoch: Int? = null, val audioEpoch: Int? = null)
@@ -44,7 +54,11 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
     @Volatile private var stage = Stage.VERSION
     private val goodbye = CountDownLatch(1)
     private var offer: VideoOffer? = null
-    private var audioChannel: Int? = null
+    private var dormantAudio: AudioOffer? = null
+    private data class BluetoothOffer(val channel: Int, val address: String, val methods: List<Int>)
+    private var bluetooth: BluetoothOffer? = null
+    private val auxiliaryChannels = ConcurrentHashMap<Int, String>()
+    @Volatile private var audioChannel: Int? = null
     @Volatile private var audio: AudioSink? = null
     private var mode: VideoMode? = null
     @Volatile private var videoStarted = false
@@ -53,9 +67,20 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
     private var inputEnabled = false
     private val videoLock = Any()
     private var needsKeyFrame = true
+    private var needsVideoConfig = true
     @Volatile private var projected = false
     @Volatile private var codecConfig: ByteArray? = null
     @Volatile private var videoEpoch = 0
+    @Volatile private var focusFallbackAt = 0L
+    @Volatile private var focusRestartAt = 0L
+    @Volatile private var videoHoldSince = 0L
+    private var tlsStarted = false
+    private var discoveryNotes = 0
+    private var staleGoodbyeSent = false
+
+    val awaitingDiscovery: Boolean get() = stage == Stage.DISCOVERY
+    val recentlyRestartedVideo: Boolean get() =
+        focusRestartAt != 0L && System.nanoTime() - focusRestartAt < TimeUnit.SECONDS.toNanos(2)
 
     fun run() {
         val writer = thread(name = "veloce-car-writer") {
@@ -78,11 +103,29 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                 while (!goodbye.await(1, TimeUnit.SECONDS)) {
                     if (stage != Stage.CHANNELS) continue
                     send(0, 11, Proto.build { number(1, System.nanoTime() / 1_000) })
+                    audio?.checkSetup()
+                    val held = videoHoldSince
+                    if (projected && held != 0L && window.full(videoEpoch) && System.nanoTime() - held >= TimeUnit.SECONDS.toNanos(8)) {
+                        throw IOException("The car stopped acknowledging video")
+                    }
                     val retryAt = focusRetryAt
                     if (retryAt != 0L && System.nanoTime() >= retryAt) {
                         focusRetryAt = 0
                         if (!videoStarted) {
                             events.diagnostic("Car withheld display focus; retrying with the display channel")
+                            requestDisplayFocus(withDisplay = true)
+                        }
+                    }
+                    val fallbackAt = focusFallbackAt
+                    if (fallbackAt != 0L && System.nanoTime() >= fallbackAt) {
+                        focusFallbackAt = 0
+                        if (!videoStarted) {
+                            dormantAudio?.let { media ->
+                                audioChannel = media.channel
+                                open(media.channel)
+                                events.diagnostic("Display still withheld; opening the media channel without asking for audio focus")
+                            }
+                            bluetooth?.let { openAuxiliary(it.channel, "Bluetooth") }
                             requestDisplayFocus(withDisplay = true)
                         }
                     }
@@ -107,6 +150,14 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                 }
                 decoder.feed(bytes, 0, count) { frame ->
                     if (stopped.get()) return@feed
+                    if (stage == Stage.VERSION && frame.encrypted && recoverStaleCable) {
+                        if (!staleGoodbyeSent) {
+                            staleGoodbyeSent = true
+                            events.diagnostic("Ending a stale cable session before version negotiation")
+                            send(0, 15, Proto.build { number(1, 1) }, encrypted = false)
+                        }
+                        return@feed
+                    }
                     val plain = if (frame.encrypted) tls.decrypt(frame.payload) else frame.payload
                     val message = assembler.accept(frame, plain) ?: return@feed
                     if (message.size < 2) throw IOException("Missing protocol message ID")
@@ -122,7 +173,10 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                 }
             }
         } catch (error: IOException) {
-            if (!stopped.get()) throw error
+            if (!stopped.get()) {
+                if (awaitingDiscovery) events.discoveryUnanswered()
+                throw error
+            }
         } finally {
             close()
             writer.interrupt()
@@ -132,10 +186,14 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
     }
 
     private fun receive(channel: Int, id: Int, body: ByteArray, encrypted: Boolean) {
+        if (awaitingDiscovery && (channel != 0 || id != 6) && discoveryNotes++ < 12) {
+            events.diagnostic("While waiting for discovery: channel=$channel, message=$id, bytes=${body.size}")
+        }
         if (channel == 0) {
             when (id) {
                 1 -> {
-                    if (stage != Stage.VERSION || body.size < 4 || body[0] == 0.toByte() && body[1] == 0.toByte()) {
+                    if ((stage != Stage.VERSION && !(stage == Stage.TLS && !tlsStarted)) ||
+                        body.size < 4 || body[0] == 0.toByte() && body[1] == 0.toByte()) {
                         throw IOException("Unexpected or unsupported protocol version")
                     }
                     send(0, 2, byteArrayOf(0, 1, 0, 7, 0, 0), encrypted = false)
@@ -144,20 +202,34 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                 }
                 3 -> {
                     if (stage != Stage.TLS) throw IOException("Unexpected TLS handshake")
+                    tlsStarted = true
                     tls.handshake(body).forEach { send(0, 3, it, encrypted = false) }
                     if (tls.ready) stage = Stage.AUTH
                 }
                 4 -> {
-                    if (stage != Stage.AUTH || Proto(body).number(1, -1) != 0L) throw IOException("The car rejected authentication")
+                    val status = Proto(body).number(1, -1)
+                    if (status != 0L) throw IOException(tls.authenticationError(status))
+                    if (stage != Stage.AUTH) throw IOException("Unexpected authentication result")
                     stage = Stage.DISCOVERY
                     events.status("Authenticated · discovering the car display")
-                    send(0, 5, Proto.build { text(4, "Veloce"); text(5, "Veloce") })
+                    send(0, 5, Proto.build {
+                        discoveryIdentity?.icons?.take(3)?.forEachIndexed { index, icon -> bytes(index + 1, icon) }
+                        text(4, "Veloce")
+                        text(5, discoveryIdentity?.model ?: "Veloce")
+                        if (discoveryIdentity != null) bytes(6, Proto.build { text(1, UUID.randomUUID().toString()) })
+                    })
                 }
                 6 -> {
                     if (stage != Stage.DISCOVERY) throw IOException("Unexpected service discovery")
                     val services = Proto(body)
                     val discovery = VideoOffer(services)
                     offer = discovery
+                    val unit = services.bytes(17)?.let(::Proto)
+                    val make = unit?.text(1).orEmpty().ifBlank { services.text(2) }.take(64)
+                    val modelName = unit?.text(2).orEmpty().ifBlank { services.text(3) }.take(64)
+                    val year = unit?.text(3).orEmpty().ifBlank { services.text(4) }.take(16)
+                    val headUnitModel = unit?.text(6).orEmpty().ifBlank { services.text(8) }.take(64)
+                    events.headUnit(make, modelName, year, headUnitModel)
                     stage = Stage.CHANNELS
                     events.status("Opening video and input channels")
                     open(discovery.channel)
@@ -168,20 +240,30 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                             if (sink.messages(3).isNotEmpty()) events.diagnostic("Audio offer: channel=${service.number(1)}, type=${sink.number(2)}, codec=${sink.number(1, 1)}, configs=" +
                                 sink.messages(3).joinToString { "${it.number(1)}Hz/${it.number(2)}bit/${it.number(3)}ch" })
                         }
-                        service.bytes(6)?.let { events.diagnostic("Car Bluetooth address: ${Proto(it).text(1)}") }
+                    }
+                    val media = AudioOffer.find(services)?.takeIf { it.channel != discovery.channel && it.channel != discovery.inputChannel }
+                    val otherServices = services.messages(1).filter {
+                        val serviceId = it.number(1)
+                        serviceId in 1..255 && serviceId.toInt() !in listOf(discovery.channel, discovery.inputChannel, media?.channel)
+                    }
+                    bluetooth = otherServices.firstNotNullOfOrNull { descriptor ->
+                        descriptor.bytes(6)?.let(::Proto)?.let { configuration ->
+                            BluetoothOffer(descriptor.number(1).toInt(), configuration.text(1), configuration.integers(2))
+                        }
                     }
                     if (forwardAudio) {
-                        val media = AudioOffer.find(services)
                         if (media == null) events.audioError("The car offered no supported media audio sink")
-                        else if (media.channel == discovery.channel || media.channel == discovery.inputChannel) {
-                            events.audioError("The car advertised conflicting audio channel IDs")
-                        } else {
+                        else {
                             audioChannel = media.channel
                             audio = AudioSink(media,
                                 { id, payload, epoch -> send(media.channel, id, payload, audioEpoch = epoch) },
                                 { id, payload -> send(0, id, payload) }, events)
                             open(media.channel)
                         }
+                    } else dormantAudio = media
+                    if (make.equals("Chevrolet", ignoreCase = true) && modelName.contains("Bolt", ignoreCase = true)) {
+                        bluetooth?.let { openAuxiliary(it.channel, "Bluetooth") }
+                        otherServices.firstOrNull { it.bytes(14) != null }?.let { openAuxiliary(it.number(1).toInt(), "Wi-Fi projection") }
                     }
                 }
                 11 -> {
@@ -197,6 +279,11 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                 }
                 13 -> send(0, 14, Proto.build { number(1, 1) })
                 15 -> {
+                    if (stage == Stage.VERSION && staleGoodbyeSent) {
+                        send(0, 16, ByteArray(0), encrypted = false)
+                        return
+                    }
+                    if (awaitingDiscovery) events.discoveryUnanswered()
                     val sent = CountDownLatch(1)
                     send(0, 16, ByteArray(0), encrypted = tls.ready, sent = sent)
                     sent.await(750, TimeUnit.MILLISECONDS)
@@ -204,7 +291,7 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                     if (reason in listOf(1, 2, 7, 8)) close()
                     else throw IOException("The car ended projection (reason $reason)")
                 }
-                16 -> close()
+                16 -> if (stage != Stage.VERSION || !staleGoodbyeSent) close()
                 19 -> audio?.focus(Proto(body).number(1).toInt())
                 255, 65535 -> throw IOException("The car reported protocol error $id")
             }
@@ -213,23 +300,42 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
         val discovery = offer ?: throw IOException("Channel message before service discovery")
         when {
             id == 7 -> send(channel, 8, Proto.build {
-                number(1, if (channel == discovery.channel || channel == discovery.inputChannel || channel == audioChannel) 0 else -1)
+                number(1, if (channel == discovery.channel || channel == discovery.inputChannel || channel == audioChannel ||
+                    auxiliaryChannels.containsKey(channel)) 0 else -1)
             }, control = true)
             channel == audioChannel -> audio?.receive(id, body)
+            auxiliaryChannels.containsKey(channel) -> {
+                val name = auxiliaryChannels[channel]
+                events.diagnostic("$name channel: message=$id, bytes=${body.size}")
+                if (channel == bluetooth?.channel && id == 8 && Proto(body).number(1, -1) == 0L) {
+                    val pairing = bluetooth ?: return
+                    val method = pairing.methods.firstOrNull { it == 2 || it == 4 } ?: return
+                    val address = events.pairedPhoneAddress(pairing.address) ?: return
+                    send(channel, 0x8001, Proto.build { text(1, address); number(2, method.toLong()) })
+                } else if (channel == bluetooth?.channel && id == 0x8002 && !videoStarted) {
+                    if (Proto(body).number(1, -1) == 0L) requestDisplayFocus(withDisplay = true)
+                }
+            }
             channel == discovery.channel -> when (id) {
                 8 -> {
                     requireSuccess(body, "video channel")
                     send(channel, 0x8000, Proto.build { number(1, 3) })
                 }
                 0x8003 -> {
-                    if (mode != null) throw IOException("Video was configured more than once")
                     val config = Proto(body)
                     if (config.number(1) == 1L) return
                     if (config.number(1) != 2L) throw IOException("Video decoder is not ready")
-                    mode = discovery.choose(config.integers(3).ifEmpty { discovery.modes.map { it.index } })
+                    val indices = config.integers(3).ifEmpty { discovery.modes.map { it.index } }
                     window.limit = config.number(2, 1).coerceIn(1, 8).toInt()
+                    mode?.let { current ->
+                        if (current.index !in indices) throw IOException("The car no longer accepts the active video format")
+                        refreshVideo(current)
+                        return
+                    }
+                    mode = discovery.choose(indices)
                     requestDisplayFocus()
                     focusRetryAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                    focusFallbackAt = focusRetryAt + TimeUnit.SECONDS.toNanos(2)
                     events.status("Waiting for display focus")
                 }
                 0x8008 -> {
@@ -240,13 +346,24 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                     synchronized(videoLock) {
                         if (visible != projected) {
                             projected = visible
-                            videoEpoch++
-                            window.reset(videoEpoch)
+                            videoHoldSince = 0L
                             needsKeyFrame = true
-                            if (visible) {
-                                val selected = mode ?: throw IOException("Video focus before configuration")
-                                send(channel, 0x8001, Proto.build { number(1, videoEpoch.toLong()); number(2, selected.index.toLong()) })
-                            } else send(channel, 0x8002, ByteArray(0))
+                            needsVideoConfig = true
+                            if (videoStarted && pauseVideoOnFocusLoss()) {
+                                if (!visible) {
+                                    val unsent = mutableListOf<Outgoing>()
+                                    videoWrites.drainTo(unsent)
+                                    window.acknowledge(videoEpoch, unsent.count { it.videoEpoch == videoEpoch })
+                                }
+                            } else {
+                                videoEpoch++
+                                window.reset(videoEpoch)
+                                if (visible) {
+                                    val selected = mode ?: throw IOException("Video focus before configuration")
+                                    if (videoStarted) focusRestartAt = System.nanoTime()
+                                    send(channel, 0x8001, Proto.build { number(1, videoEpoch.toLong()); number(2, selected.index.toLong()) })
+                                } else send(channel, 0x8002, ByteArray(0))
+                            }
                         }
                     }
                     if (projected && !videoStarted) {
@@ -257,7 +374,16 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
                 }
                 0x8004 -> {
                     val ack = Proto(body)
-                    window.acknowledge(ack.number(1, -1).toInt(), ack.number(2, 1).coerceIn(0, 8).toInt())
+                    val stream = ack.number(1, -1).toInt()
+                    val count = ack.number(2, 1).coerceIn(0, 8).toInt()
+                    if (stream == videoEpoch && count > 0) videoHoldSince = 0L
+                    window.acknowledge(stream, count)
+                }
+                0x800D -> {
+                    val current = mode ?: return
+                    val updated = Proto(body).bytes(1)?.let { discovery.updateUi(current, Proto(it)) } ?: current
+                    mode = updated
+                    refreshVideo(updated)
                 }
             }
             channel == discovery.inputChannel -> when (id) {
@@ -273,37 +399,60 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
         }
     }
 
+    private fun refreshVideo(mode: VideoMode) {
+        synchronized(videoLock) { needsVideoConfig = true; needsKeyFrame = true }
+        events.videoRefresh(mode)
+    }
+
     fun videoConfig(bytes: ByteArray) = synchronized(videoLock) {
-        if (!bytes.contentEquals(codecConfig)) needsKeyFrame = true
+        if (!bytes.contentEquals(codecConfig)) {
+            needsKeyFrame = true
+            needsVideoConfig = true
+        }
         codecConfig = bytes
     }
 
-    fun videoFrame(bytes: ByteArray, timestampUs: Long, keyFrame: Boolean) {
-        if (!projected || stopped.get()) return
+    fun videoFrame(bytes: ByteArray, timestampUs: Long, keyFrame: Boolean, waitForCredit: Boolean = true): Boolean {
+        if (!projected || stopped.get()) return false
         val epoch: Int
         val config: ByteArray?
         synchronized(videoLock) {
             epoch = videoEpoch
-            if (needsKeyFrame && !keyFrame) return
-            config = if (needsKeyFrame) codecConfig ?: return else null
-            needsKeyFrame = false
+            if (needsKeyFrame && !keyFrame) return false
+            config = if (needsVideoConfig) codecConfig ?: return false else null
         }
-        if (config != null && !sendVideo(1, config, epoch)) return
+        if (config != null) {
+            if (!sendVideo(1, config, epoch, waitForCredit)) return false
+            synchronized(videoLock) { if (videoEpoch == epoch) needsVideoConfig = false }
+        }
         val data = ByteBuffer.allocate(8 + bytes.size).putLong(timestampUs).put(bytes).array()
-        sendVideo(0, data, epoch)
+        val sent = sendVideo(0, data, epoch, waitForCredit)
+        synchronized(videoLock) { if (videoEpoch == epoch) needsKeyFrame = !sent }
+        return sent
     }
 
-    private fun sendVideo(id: Int, bytes: ByteArray, epoch: Int): Boolean {
-        if (!window.acquire(epoch)) return false
+    fun wantsVideoKeyFrame(): Boolean = synchronized(videoLock) {
+        projected && needsKeyFrame && !window.full(videoEpoch)
+    }
+
+    private fun sendVideo(id: Int, bytes: ByteArray, epoch: Int, waitForCredit: Boolean): Boolean {
+        if (!window.acquire(epoch, if (waitForCredit) 8_000 else 8, failOnTimeout = waitForCredit)) {
+            if (projected && window.full(epoch) && videoHoldSince == 0L) videoHoldSince = System.nanoTime()
+            return false
+        }
+        videoHoldSince = 0L
         synchronized(videoLock) {
-            if (!projected || epoch != videoEpoch || stopped.get()) return false
+            if (!projected || epoch != videoEpoch || stopped.get()) {
+                window.acknowledge(epoch, 1)
+                return false
+            }
             send(checkNotNull(offer).channel, id, bytes, videoEpoch = epoch)
         }
         return true
     }
 
     fun exitToCar() {
-        offer?.let { send(it.channel, 0x8007, Proto.build { number(2, 2); number(3, 2) }) }
+        offer?.let { send(it.channel, 0x8007, Proto.build { number(1, it.channel.toLong()); number(2, 2); number(3, 2) }) }
     }
 
     private fun requestDisplayFocus(withDisplay: Boolean = false) {
@@ -326,6 +475,10 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
     }
 
     private fun open(channel: Int) = send(channel, 7, Proto.build { number(1, 0); number(2, channel.toLong()) }, control = true)
+
+    private fun openAuxiliary(channel: Int, name: String) {
+        if (auxiliaryChannels.putIfAbsent(channel, name) == null) open(channel)
+    }
 
     private fun requireSuccess(body: ByteArray, operation: String) {
         if (Proto(body).number(1, -1) != 0L) throw IOException("The car refused the $operation")
@@ -370,18 +523,25 @@ class CarSession(private val link: CarLink, private val tls: TlsEngine, private 
 }
 
 internal class AckWindow(private val timeoutMs: Long = 8_000, private val stream: String = "video") : Closeable {
-    @Volatile var limit = 1
+    @Volatile
+    var limit = 1
+        set(value) = synchronized(lock) { field = value; lock.notifyAll() }
     private var inFlight = 0
     private var closed = false
     private var epoch = 0
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = Object()
 
-    fun acquire(expectedEpoch: Int): Boolean = synchronized(lock) {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+    fun full(expectedEpoch: Int): Boolean = synchronized(lock) { !closed && epoch == expectedEpoch && inFlight >= limit }
+
+    fun acquire(expectedEpoch: Int, waitMs: Long = timeoutMs, failOnTimeout: Boolean = true): Boolean = synchronized(lock) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
         while (inFlight >= limit && !closed && epoch == expectedEpoch) {
             val remaining = deadline - System.nanoTime()
-            if (remaining <= 0) throw IOException("The car stopped acknowledging $stream")
+            if (remaining <= 0) {
+                if (failOnTimeout) throw IOException("The car stopped acknowledging $stream")
+                return false
+            }
             TimeUnit.NANOSECONDS.timedWait(lock, remaining)
         }
         if (closed || epoch != expectedEpoch) return false

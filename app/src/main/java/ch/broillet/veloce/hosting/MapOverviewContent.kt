@@ -5,6 +5,9 @@ import androidx.car.app.navigation.model.TravelEstimate
 import androidx.car.app.navigation.model.RoutingInfo
 import androidx.car.app.navigation.model.MessageInfo
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -13,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -69,7 +73,7 @@ internal fun MapOverviewContent(template: NavigationTemplate?, host: CarAppHost,
 @Composable
 private fun CompactDirections(template: NavigationTemplate, host: CarAppHost) {
     val info = template.navigationInfo ?: return
-    GlassSurface(Modifier.fillMaxWidth(), RoundedCornerShape(20.dp), opacity = .98f) {
+    GlassSurface(Modifier.fillMaxWidth().keepMapGesturesOut(), RoundedCornerShape(20.dp), opacity = .98f) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (info) {
                 is RoutingInfo -> {
@@ -95,17 +99,10 @@ private fun CompactDirections(template: NavigationTemplate, host: CarAppHost) {
 
 @Composable
 private fun MapTripSummary(estimate: TravelEstimate?, navigating: Boolean, stop: () -> Unit, modifier: Modifier) {
-    val context = LocalContext.current
-    val is24Hour = LocalAppSettings.current.clockFormat.is24Hour(context)
-    val locale = LocalConfiguration.current.locales[0]
-    val arrival = estimate?.arrivalTimeAtDestination?.let {
-        SimpleDateFormat(if (is24Hour) "HH:mm" else "h:mm a", locale).apply {
-            timeZone = SimpleTimeZone(it.zoneOffsetSeconds * 1_000, it.zoneShortName.orEmpty())
-        }.format(Date(it.timeSinceEpochMillis))
-    }
+    val arrival = arrivalTime(estimate)
     val remaining = estimate?.remainingTimeSeconds?.takeIf { it >= 0 }?.let { stringResource(R.string.remaining_minutes, (it + 59) / 60) }
     val summary = listOfNotNull(remaining, estimate?.remainingDistance.distance().takeIf { it.isNotBlank() }, arrival).joinToString(" · ")
-    GlassSurface(modifier, RoundedCornerShape(20.dp), opacity = .96f) {
+    GlassSurface(modifier.keepMapGesturesOut(), RoundedCornerShape(20.dp), opacity = .96f) {
         Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(summary.ifBlank { stringResource(R.string.navigation) }, Modifier.weight(1f),
@@ -113,5 +110,24 @@ private fun MapTripSummary(estimate: TravelEstimate?, navigating: Boolean, stop:
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (navigating) GlassIconButton(CarSymbol.Close, stringResource(R.string.stop_navigation), stop, size = 60.dp, iconSize = 28.dp, opacity = 0f)
         }
+    }
+}
+
+internal fun Modifier.keepMapGesturesOut() = pointerInput(Unit) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        waitForUpOrCancellation()
+    }
+}
+
+@Composable
+internal fun arrivalTime(estimate: TravelEstimate?): String? {
+    val context = LocalContext.current
+    val is24Hour = LocalAppSettings.current.clockFormat.is24Hour(context)
+    val locale = LocalConfiguration.current.locales[0]
+    return estimate?.arrivalTimeAtDestination?.let {
+        SimpleDateFormat(if (is24Hour) "HH:mm" else "h:mm a", locale).apply {
+            timeZone = SimpleTimeZone(it.zoneOffsetSeconds * 1_000, it.zoneShortName.orEmpty())
+        }.format(Date(it.timeSinceEpochMillis))
     }
 }

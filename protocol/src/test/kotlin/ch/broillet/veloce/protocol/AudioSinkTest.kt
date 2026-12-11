@@ -56,6 +56,8 @@ class AudioSinkTest {
             sink.focus(3)
             assertEquals(4L, Proto(controls.take().bytes).number(1))
             sink.playing(true)
+            assertTrue(controls.isEmpty())
+            sink.resumeAfterSourceLoss()
             assertEquals(1L, Proto(controls.take().bytes).number(1))
             sink.focus(1)
             assertTrue(controls.isEmpty())
@@ -83,9 +85,35 @@ class AudioSinkTest {
         } finally { sink.close(); worker.shutdownNow() }
     }
 
-    private fun configured(codec: Int = 1): AudioSink {
+    @Test(timeout = 5_000) fun acceptsABatchedAcknowledgementWithoutSendingBeyondCredit() {
+        val sink = configured(window = 40)
+        try {
+            sink.playing(true)
+            sink.focus(1)
+            val stream = sink.streamId
+            repeat(25) { assertTrue(sink.write(byteArrayOf(1, 2), it.toLong(), stream)); packets.clear() }
+            sink.receive(0x8004, ack(stream, 25))
+            repeat(40) { assertTrue(sink.write(byteArrayOf(1, 2), it.toLong(), stream)); packets.clear() }
+        } finally { sink.close() }
+    }
+
+    @Test(timeout = 5_000) fun retriesAnUnacknowledgedPcmStartupWithEnoughAudioInTheSameWindow() {
+        val sink = configured(window = 4)
+        try {
+            sink.playing(true)
+            sink.focus(1)
+            val first = sink.streamId
+            repeat(4) { assertTrue(sink.write(byteArrayOf(1, 2), it.toLong(), first)) }
+            assertFalse(sink.write(byteArrayOf(1, 2), 5, first))
+            assertNotEquals(first, sink.streamId)
+            assertTrue(sink.pcmChunkMs * 4 >= 500)
+            assertEquals(listOf(0x8002, 0x8001), packets.toList().takeLast(2).map { it.id })
+        } finally { sink.close() }
+    }
+
+    private fun configured(codec: Int = 1, window: Long = 1): AudioSink {
         val sink = sink(checkNotNull(AudioOffer.find(Proto(Proto.build { bytes(1, service(5, codec)) }))))
-        sink.receive(0x8003, Proto.build { number(1, 2); number(2, 1); number(3, 0) })
+        sink.receive(0x8003, Proto.build { number(1, 2); number(2, window); number(3, 0) })
         return sink
     }
 

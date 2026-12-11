@@ -8,6 +8,11 @@ import ch.broillet.veloce.VeloceApplication
 import androidx.annotation.RequiresApi
 
 class CarPresenceService : CompanionDeviceService() {
+    override fun onCreate() {
+        super.onCreate()
+        (application as VeloceApplication).wirelessAuto.recoverDrive()
+    }
+
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onDeviceAppeared(info: AssociationInfo) {
         info.deviceMacAddress?.toString()?.let { (application as VeloceApplication).wirelessAuto.appeared(it) }

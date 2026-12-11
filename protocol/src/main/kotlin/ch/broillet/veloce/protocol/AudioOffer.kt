@@ -8,6 +8,8 @@ data class AudioMode(val index: Int, val sampleRate: Int, val channels: Int, val
 }
 
 class AudioOffer private constructor(val channel: Int, val codec: Int, private val modes: List<AudioMode>) {
+    internal val canUseAdvertisedConfig: Boolean
+        get() = codec == 1 && modes.singleOrNull()?.index == 0
     fun choose(indices: List<Int>): AudioMode = modes.firstOrNull { it.index in indices }
         ?: throw IOException("The car offered no supported media audio configuration")
 

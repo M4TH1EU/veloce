@@ -1,7 +1,13 @@
 package ch.broillet.veloce.ui
 
+import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -29,6 +35,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.broillet.veloce.HomeModel
 import ch.broillet.veloce.R
@@ -47,9 +55,16 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
     val cache by model.lyricsCache.collectAsStateWithLifecycle()
     val clearing by model.clearingLyrics.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var backgroundLocation by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        backgroundLocation = context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
     val clearedMessage = stringResource(R.string.lyrics_cache_cleared)
     val failedMessage = stringResource(R.string.lyrics_cache_failed)
     var dialog by rememberSaveable { mutableStateOf<String?>(null) }
+    var phoneAddress by rememberSaveable { mutableStateOf("") }
+    var invalidAddress by rememberSaveable { mutableStateOf(false) }
+    val bluetoothPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var advanced by rememberSaveable { mutableStateOf(false) }
     var manageApps by rememberSaveable { mutableStateOf(false) }
     val version = remember(context) {
@@ -101,6 +116,22 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
                 PanelDivider()
                 SettingsRow(stringResource(R.string.bluetooth_settings), connection.audioRoute.takeIf { it.isNotBlank() },
                     CarSymbol.Wireless, openBluetooth)
+                PanelDivider()
+                SettingsRow(stringResource(R.string.phone_bluetooth_address), stringResource(R.string.phone_bluetooth_address_detail),
+                    CarSymbol.Connection, onClick = {
+                        phoneAddress = model.connections.phoneBluetoothAddress.orEmpty()
+                        invalidAddress = false
+                        dialog = "bluetooth_address"
+                    })
+                if (connection.active && !backgroundLocation) {
+                    PanelDivider()
+                    val option = context.packageManager.backgroundPermissionOptionLabel.toString()
+                    SettingsRow(stringResource(R.string.background_navigation), stringResource(R.string.background_navigation_detail, option),
+                        CarSymbol.Navigation, onClick = {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)))
+                        })
+                }
             }
         }
         item { SectionLabel(stringResource(R.string.notifications_and_media)) }
@@ -156,6 +187,25 @@ internal fun PhoneSettings(model: HomeModel, mediaAccess: Boolean, openMediaAcce
     }
     if (manageApps) CarAppsSheet(model) { manageApps = false }
     when (dialog) {
+        "bluetooth_address" -> AlertDialog(onDismissRequest = { dialog = null },
+            title = { Text(stringResource(R.string.phone_bluetooth_address)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(stringResource(R.string.phone_bluetooth_address_help))
+                    OutlinedTextField(phoneAddress, { phoneAddress = it.take(24); invalidAddress = false },
+                        label = { Text("AA:BB:CC:DD:EE:FF") }, singleLine = true, isError = invalidAddress,
+                        supportingText = { if (invalidAddress) Text(stringResource(R.string.invalid_bluetooth_address)) })
+                }
+            },
+            confirmButton = { TextButton(onClick = {
+                if (model.connections.savePhoneBluetoothAddress(phoneAddress)) {
+                    dialog = null
+                    if (phoneAddress.isNotBlank() && context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                        bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                    }
+                } else invalidAddress = true
+            }) { Text(stringResource(R.string.save_address)) } },
+            dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.cancel)) } })
         "theme" -> ChoiceDialog(stringResource(R.string.phone_theme), stringResource(R.string.phone_theme_detail),
             ThemeMode.entries.map { it to stringResource(it.label()) }, settings.theme, { dialog = null }) { choice ->
             model.settings.update { it.copy(theme = choice) }; dialog = null

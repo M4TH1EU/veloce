@@ -69,13 +69,16 @@ internal class PlaybackCapture(
             recorder = AudioRecord.Builder().setAudioPlaybackCaptureConfig(config)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(mode.sampleRate).setChannelMask(mask)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setBufferSizeInBytes(maxOf(minimum, chunk * 12)).build()
+            .setBufferSizeInBytes(maxOf(minimum, chunk * 32)).build()
             record = recorder
             if (closed.get()) return
             recorder.startRecording()
             if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) throw IOException("Playback capture did not start")
             status("Audio capture ready · ${mode.description}")
             val buffer = ByteArray(chunk)
+            val pcm = ByteArray(mode.sampleRate * 600 / 1_000 * mode.frameBytes + chunk)
+            var pcmSize = 0
+            var pcmTime = 0L
             val began = System.nanoTime() / 1_000
             var frames = 0L
             var lastSignal = 0L
@@ -92,10 +95,11 @@ internal class PlaybackCapture(
                 val now = System.nanoTime()
                 val signal = (0 until size).any { buffer[it] != 0.toByte() }
                 if (signal) {
+                    if (lastSignal != 0L && now - lastSignal >= 3_000_000_000L) sink.resumeAfterSourceLoss()
                     lastSignal = now
                     if (!heard) { heard = true; log("Playback capture received non-silent media") }
                 }
-                val active = lastSignal != 0L && now - lastSignal < 1_000_000_000L
+                val active = lastSignal != 0L && now - lastSignal < 5_000_000_000L
                 if (active != playing) {
                     playing = active
                     status(if (active) "Waiting for car audio focus" else "Audio capture ready · media paused")
@@ -109,12 +113,20 @@ internal class PlaybackCapture(
                 if (stream != previousStream) {
                     encoder?.close()
                     encoder = if (stream >= 0 && mode.codec != 1) AacEncoder(mode) else null
+                    pcmSize = 0
                     previousStream = stream
                 }
                 if (stream < 0) continue
                 val aac = encoder
-                if (aac == null) sink.write(buffer.copyOf(size), timestamp, stream)
-                else aac.encode(buffer, size, timestamp) { bytes, time, configBuffer ->
+                if (aac == null) {
+                    if (pcmSize == 0) pcmTime = timestamp
+                    buffer.copyInto(pcm, pcmSize, endIndex = size)
+                    pcmSize += size
+                    if (pcmSize >= mode.sampleRate * sink.pcmChunkMs / 1_000 * mode.frameBytes) {
+                        sink.write(pcm.copyOf(pcmSize), pcmTime, stream)
+                        pcmSize = 0
+                    }
+                } else aac.encode(buffer, size, timestamp) { bytes, time, configBuffer ->
                     if (configBuffer) sink.config(bytes, stream) else sink.write(bytes, time, stream)
                 }
             }
@@ -140,7 +152,7 @@ internal class PlaybackCapture(
 
     @Synchronized override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        runCatching { sink.playing(false) }
+        runCatching { sink.stopPlayback() }
         runCatching { record?.stop() }
         runCatching { projection?.unregisterCallback(callback) }
         runCatching { projection?.stop() }

@@ -16,16 +16,19 @@ reverse-engineered references describe the projection wire protocol.
   leaving other app traffic on Android's normal network.
 - `CarSession` owns authentication, discovery, channels, focus, and shutdown. Separate
   bounded write queues prioritize control/audio over video. Stream-specific
-  acknowledgement windows provide backpressure and reject stale credits. Phone-side
-  pings keep idle links alive; a withheld display focus request is retried once with
-  the legacy display-channel field. Media buttons remain usable without video focus;
-  screen-directed input is ignored in that state.
+   acknowledgement windows provide backpressure and reject stale credits. Projection
+   can discard delayed frames and recover at a keyframe. Phone-side pings keep idle
+   links alive; a withheld display focus request is retried with the legacy
+   display-channel field and, if needed, an idle media channel. Media buttons
+   remain usable without video focus; screen-directed input is ignored in that state.
 - `ProjectedWindow` renders app-owned UI on a private virtual display. Its surface
   feeds H.264 encoding for the car or a TextureView for the phone preview.
 - Each display's `CarWorkspace` retains one AndroidX host and one media browser.
   Hidden navigation stays bound with its UI stopped; replacing it or closing the
   display ends the session. Hosted apps own their location and guidance behavior;
-  bindings include the host's foreground capabilities, including navigation location.
+   bindings include the host's foreground capabilities, including navigation location.
+   Navigation alerts render in the projected window and their callbacks run
+   separately from template and map-surface calls.
 - Playback capture belongs to the connection, not the visible app. Cleanup restores
   acquired media mute and optional screen-share settings, with process-restart recovery.
 
@@ -34,7 +37,9 @@ reverse-engineered references describe the projection wire protocol.
 No Google host identity is spoofed. Car TLS identity and APK signing identity are
 separate: the former authenticates projection, the latter identifies Veloce to apps.
 The public TLS identity is downloaded from a pinned aasdk revision, not bundled.
-Notification contents stay in memory; connection diagnostics are bounded and local.
+Notification contents stay in memory. Connection diagnostics contain the current and
+previous run, are bounded, and stay local unless shared. Network addresses are
+removed from these logs, and wireless messages are summarized without payload dumps.
 
 Wireless supports IPv4 and open/WPA/WPA2-compatible personal networks.
 Video uses standard main-display H.264 modes up to 1920 × 1080 or 1080 × 1920;

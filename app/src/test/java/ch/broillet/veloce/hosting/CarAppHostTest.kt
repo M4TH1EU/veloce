@@ -320,6 +320,28 @@ class CarAppHostTest {
         assertNull(host.error)
     }
 
+    @Test fun failedAlertCallbackDoesNotCloseTheNavigationHost() {
+        endpoint.template = NavigationTemplate.Builder().setActionStrip(ActionStrip.Builder()
+            .addAction(Action.Builder().setTitle("Options").setOnClickListener {}.build()).build()).build()
+        host.connect()
+        await { host.template != null }
+        val appHost = IAppHost.Stub.asInterface(endpoint.carHost.getHost(CarContext.APP_SERVICE))
+        val alert = Alert.Builder(1, CarText.create("Traffic ahead"), Alert.DURATION_SHOW_INDEFINITELY.toLong())
+            .setCallback(object : AlertCallback {
+                override fun onCancel(reason: Int) = Unit
+                override fun onDismiss() { error("Alert expired in the navigation app") }
+            }).build()
+        appHost.showAlert(Bundleable.create(alert))
+        await { host.alert?.id == 1 }
+        host.dismissAlert(AlertCallback.REASON_USER_ACTION)
+        // The simulated remote app shares Robolectric's main looper, unlike a real car app.
+        val failure = assertThrows(RuntimeException::class.java) { await { false } }
+        assertEquals("Alert expired in the navigation app", failure.cause?.message)
+        await { logs.any { it.contains("alert callback did not complete") } || host.error != null }
+        assertNull(host.error)
+        assertTrue(host.template is NavigationTemplate)
+    }
+
     @Test fun surfaceRegisteredBeforeCallbackGetsDimensionsBoundsAndGestures() {
         host.connect()
         await { host.template != null }
@@ -328,6 +350,7 @@ class CarAppHostTest {
         host.surfaceAvailable(target)
         val received = java.util.Collections.synchronizedList(mutableListOf<String>())
         val callback = object : ISurfaceCallback.Stub() {
+            override fun getInterfaceVersion() = ISurfaceCallback.VERSION
             override fun onSurfaceAvailable(bundle: Bundleable, done: IOnDoneCallback) {
                 val container = bundle.get() as SurfaceContainer
                 received.add("available:${container.width}x${container.height}@${container.dpi}")
@@ -412,6 +435,7 @@ class CarAppHostTest {
     }
 
     private class AppEndpoint : ICarApp.Stub() {
+        override fun getInterfaceVersion() = ICarApp.VERSION
         val calls: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
         var rejectHandshake = false
         val managerResponses = mutableListOf<Any>()
@@ -419,6 +443,7 @@ class CarAppHostTest {
         lateinit var configuration: Configuration
         var template: Template = MessageTemplate.Builder("Map ready").build()
         private val appManager = object : IAppManager.Stub() {
+            override fun getInterfaceVersion() = IAppManager.VERSION
             override fun getTemplate(callback: IOnDoneCallback) {
                 calls.add("template")
                 callback.onSuccess(Bundleable.create(TemplateWrapper.wrap(template)))
@@ -428,6 +453,7 @@ class CarAppHostTest {
             override fun stopLocationUpdates(callback: IOnDoneCallback) = callback.onSuccess(null)
         }
         private val navigation = object : INavigationManager.Stub() {
+            override fun getInterfaceVersion() = INavigationManager.VERSION
             override fun onStopNavigation(callback: IOnDoneCallback) { calls.add("endNavigation"); callback.onSuccess(null) }
         }
         override fun getAppInfo(callback: IOnDoneCallback) {

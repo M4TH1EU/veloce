@@ -6,6 +6,7 @@ import android.content.Context
 import android.media.MediaMetadata
 import android.media.AudioManager
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.graphics.Bitmap
@@ -121,6 +122,30 @@ class ActiveMedia(context: Context) {
     private fun controller(packageName: String?): MediaController? = if (packageName == null) selected else
             controllers.firstOrNull { it.packageName == packageName && it.playbackState?.state == PlaybackState.STATE_PLAYING }
                 ?: controllers.firstOrNull { it.packageName == packageName }
+
+    internal fun pauseForCar(): MediaSession.Token? {
+        val active = selected ?: return null
+        val state = active.playbackState?.takeIf { it.state == PlaybackState.STATE_PLAYING } ?: return null
+        if (state.actions and PlaybackState.ACTION_PAUSE != 0L) active.transportControls.pause()
+        else {
+            active.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+            active.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        }
+        return active.sessionToken
+    }
+
+    internal fun pauseIfPlaybackReturns(token: MediaSession.Token, stillDisconnected: () -> Boolean) {
+        main.postDelayed({
+            if (stillDisconnected() && selected?.sessionToken == token) runCatching { pauseForCar() }
+        }, 600)
+    }
+
+    internal fun resumeAfterCarInterruption(token: MediaSession.Token) {
+        val active = controllers.firstOrNull { it.sessionToken == token } ?: return
+        if (selected?.sessionToken != token || controllers.any { it.playbackState?.state == PlaybackState.STATE_PLAYING } ||
+            active.playbackState?.state != PlaybackState.STATE_PAUSED) return
+        runCatching { active.transportControls.play() }
+    }
 
     private inline fun dispatch(packageName: String?, command: (MediaController) -> Unit): Boolean {
         val controller = controller(packageName) ?: return false

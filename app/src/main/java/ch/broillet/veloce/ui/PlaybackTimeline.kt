@@ -31,7 +31,7 @@ import java.util.Locale
 private data class PendingSeek(val positionMs: Long, val requestedAtMs: Long)
 
 @Composable
-internal fun rememberPlaybackPosition(track: NowPlaying?, intervalMs: Long = 250): State<Long> =
+internal fun rememberPlaybackPosition(track: NowPlaying?, intervalMs: Long = 1_000): State<Long> =
     produceState(track?.positionAt(SystemClock.elapsedRealtime()) ?: 0, track, intervalMs) {
         while (true) {
             value = track?.positionAt(SystemClock.elapsedRealtime()) ?: 0
@@ -86,14 +86,7 @@ internal fun PlaybackTimeline(track: NowPlaying, seekTo: (Long) -> Boolean, comp
 
 @Composable
 private fun WavySeekTrack(progress: () -> Float, playing: Boolean) {
-    val phase = remember { Animatable(0f) }
     val amplitude by animateFloatAsState(if (playing) 1f else 0f, tween(220), label = "Wave amplitude")
-    LaunchedEffect(playing) {
-        if (playing) {
-            phase.snapTo(0f)
-            phase.animateTo(1f, infiniteRepeatable(tween(1_600, easing = LinearEasing)))
-        }
-    }
     val path = remember { Path() }
     val accent = MaterialTheme.colorScheme.primary
     val inactive = MaterialTheme.colorScheme.onSurface.copy(alpha = .2f)
@@ -110,7 +103,7 @@ private fun WavySeekTrack(progress: () -> Float, playing: Boolean) {
             if (end > gap) clipRect(right = end - gap) {
                 val wavelength = 28.dp.toPx()
                 val height = 4.dp.toPx() * amplitude * 4f / 3f
-                var x = (phase.value - 1f) * wavelength
+                var x = -wavelength
                 path.rewind()
                 path.moveTo(x, center)
                 while (x < end + wavelength) {

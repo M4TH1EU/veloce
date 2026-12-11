@@ -10,6 +10,7 @@ import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,7 @@ class WirelessAuto(private val context: Context, private val connections: Connec
     val enabled = mutable.asStateFlow()
     private val manager get() = context.getSystemService(CompanionDeviceManager::class.java)
     private var lastAttempt: Long? = null
+    private var liveAddress: String? = null
     private val address get() = preferences.getString("address", null) ?: connections.lastWireless
 
     fun restore() {
@@ -73,10 +75,46 @@ class WirelessAuto(private val context: Context, private val connections: Connec
 
     fun disable() {
         preferences.edit { putBoolean("enabled", false) }
+        liveAddress = null
+        clearDriveRecord()
         mutable.value = false
         lastAttempt = null
         manager.myAssociations.forEach { info -> runCatching { manager.disassociate(info.id) } }
     }
+
+    fun rememberDrive(address: String) {
+        if (!enabled.value || !address.equals(this.address, true)) return
+        liveAddress = address
+        preferences.edit {
+            putString("live_address", address)
+            putLong("live_at", SystemClock.elapsedRealtime())
+            putInt("live_boot", bootCount())
+        }
+    }
+
+    fun forgetDrive(address: String) {
+        if (!address.equals(liveAddress, true)) return
+        liveAddress = null
+        clearDriveRecord()
+    }
+
+    fun recoverDrive() {
+        if (!enabled.value || liveAddress != null || connections.state.value.active) return
+        val previous = preferences.getString("live_address", null) ?: return
+        val age = SystemClock.elapsedRealtime() - preferences.getLong("live_at", -90_001)
+        val sameBoot = preferences.getInt("live_boot", -1) == bootCount()
+        clearDriveRecord()
+        if (!sameBoot || age !in 0..90_000 || !previous.equals(address, true)) return
+        if (runCatching { manager.myAssociations.none { it.deviceMacAddress?.toString().equals(previous, true) } }.getOrDefault(true)) return
+        connections.log("Recovering a recently interrupted wireless projection")
+        appeared(previous)
+    }
+
+    private fun clearDriveRecord() = preferences.edit {
+        remove("live_address"); remove("live_at"); remove("live_boot")
+    }
+
+    private fun bootCount() = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     fun appeared(address: String) {
         if (!enabled.value || !address.equals(this.address, true) || connections.state.value.active) return
