@@ -5,10 +5,15 @@ import android.app.Application
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Person
+import android.content.ComponentName
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Intent
+import android.content.IntentFilter
 import android.database.MatrixCursor
+import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -19,8 +24,10 @@ import android.telecom.TelecomManager
 import android.service.notification.StatusBarNotification
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.graphics.createBitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -37,9 +44,17 @@ import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import ch.broillet.veloce.HomeModel
 import ch.broillet.veloce.calls.CarCalls
 import ch.broillet.veloce.VeloceApplication
+import ch.broillet.veloce.apps.AppKind
+import ch.broillet.veloce.apps.CarApp
+import ch.broillet.veloce.media.MediaLibraryTest
+import ch.broillet.veloce.media.MediaArtwork
 import ch.broillet.veloce.projection.ScreenSpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.android.asCoroutineDispatcher
@@ -55,7 +70,13 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "en-rUS-mdpi")
@@ -162,6 +183,94 @@ class PhoneLayoutTest {
             scene.pump()
             assertFalse(scene.hasText("End call"))
         }
+    }
+
+    @Test @Config(application = VeloceApplication::class)
+    fun mediaShortcutsAndQueueKeepPlaybackAndSearchWithinTheProjectionViewport() {
+        val app = RuntimeEnvironment.getApplication() as VeloceApplication
+        val service = Robolectric.buildService(MediaLibraryTest.LibraryService::class.java).create()
+        try {
+            service.get().shortcutMenus = true
+            val component = ComponentName(app, MediaLibraryTest.LibraryService::class.java)
+            val action = MediaLibraryService.SERVICE_INTERFACE
+            shadowOf(app.packageManager).apply {
+                addServiceIfNotPresent(component).exported = true
+                addIntentFilterForService(component, IntentFilter(action))
+            }
+            shadowOf(app).setComponentNameAndServiceForBindService(component, service.get().onBind(Intent(action)))
+            val sources = listOf(CarApp(component, "Music", AppKind.AUDIO))
+            listOf(320, 480).forEach { height ->
+                val navigation = CarNavigation()
+                Scene(800, height) { CarLauncher(ScreenSpec(800, height, 160), sources, navigation, app.media, {}) }.use { scene ->
+                    scene.click("Media apps")
+                    scene.waitUntil { scene.hasText("mix") }
+                    scene.assertFits("Search")
+                    assertEquals(1, scene.actionCount("Search"))
+                    scene.click("mix")
+                    scene.waitUntil { scene.hasText("Pause") }
+                    val player = service.get().player
+                    player.setMediaItems(listOf(checkNotNull(player.currentMediaItem), MediaItem.Builder().setMediaId("encore")
+                        .setMediaMetadata(MediaMetadata.Builder().setTitle("Encore").setIsPlayable(true).setIsBrowsable(false)
+                            .setArtworkUri(Uri.parse("content://test/art/encore")).build()).build()), false)
+                    scene.waitUntil { scene.hasText("Up next") }
+                    scene.assertFits("Up next")
+                    scene.click("Up next")
+                    assertTrue(scene.hasText("Next in queue"))
+                    scene.assertFits("Pause")
+                    scene.assertFits("Encore")
+                    scene.click("Encore")
+                    scene.waitUntil { Player.COMMAND_SEEK_TO_MEDIA_ITEM in player.seeks }
+                    assertFalse(navigation.queue)
+                    scene.click("Back")
+                    scene.click("library")
+                    scene.waitUntil { scene.hasText("saved-mix") }
+                    listOf("saved-mix", "playlists", "albums", "Pause").forEach(scene::assertFits)
+                    if (height == 320) {
+                        scene.click("Switch browse section")
+                        scene.assertFits("home")
+                    } else scene.assertFits("home")
+                }
+            }
+        } finally { service.destroy() }
+    }
+
+    @Test fun aVisibleCoverRetriesWhenTheDefaultNetworkBecomesValidated() {
+        val app = RuntimeEnvironment.getApplication()
+        val manager = shadowOf(app.getSystemService(ConnectivityManager::class.java))
+        val uri = Uri.parse("content://test/art/reconnect")
+        val online = AtomicBoolean()
+        val attempts = AtomicInteger()
+        val cover = createBitmap(12, 12)
+        val png = ByteArrayOutputStream().also { cover.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        cover.recycle()
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) {
+            attempts.incrementAndGet()
+            if (!online.get()) throw FileNotFoundException()
+            png.inputStream()
+        }
+        Scene(800, 480) {
+            CompositionLocalProvider(LocalArtworkNetwork provides rememberArtworkNetwork()) {
+                val bitmap = rememberArtwork(MediaArtwork(uri = uri))
+                Text(if (bitmap == null) "Placeholder" else "Cover loaded")
+            }
+        }.use { scene ->
+            scene.waitUntil { attempts.get() == 1 }
+            val callback = manager.networkCallbacks.single()
+            val network = ShadowNetwork.newInstance(42)
+            val caps = ShadowNetworkCapabilities.newInstance()
+            val capabilities = shadowOf(caps)
+            capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            callback.onCapabilitiesChanged(network, caps)
+            scene.pump()
+            assertEquals(1, attempts.get())
+            assertTrue(scene.hasText("Placeholder"))
+            online.set(true)
+            capabilities.addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            callback.onCapabilitiesChanged(network, caps)
+            scene.waitUntil { scene.hasText("Cover loaded") }
+            assertEquals(2, attempts.get())
+        }
+        assertTrue(manager.networkCallbacks.isEmpty())
     }
 
     @Test @Config(application = VeloceApplication::class)

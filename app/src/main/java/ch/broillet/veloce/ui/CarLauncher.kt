@@ -64,8 +64,11 @@ import ch.broillet.veloce.media.NowPlaying
 import ch.broillet.veloce.media.MediaLibrary
 import ch.broillet.veloce.projection.ScreenSpec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import ch.broillet.veloce.protocol.VehicleData
@@ -152,7 +155,10 @@ fun CarLauncher(spec: ScreenSpec, apps: List<CarApp>, navigation: CarNavigation,
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
     }
-    CarTheme(settings, dark) { CarKeyboardHost(navigation) { CarLauncherContent(spec, visibleApps, navigation, media, exit, dark) } }
+    val artworkNetwork = rememberArtworkNetwork()
+    CompositionLocalProvider(LocalArtworkNetwork provides artworkNetwork) {
+        CarTheme(settings, dark) { CarKeyboardHost(navigation) { CarLauncherContent(spec, visibleApps, navigation, media, exit, dark) } }
+    }
 }
 
 @Composable
@@ -179,6 +185,16 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
         CarWorkspace(context, navigation, app.connections::log, canSplit)
     }
     DisposableEffect(workspace) { onDispose { workspace.close() } }
+    val artworkNetwork = LocalArtworkNetwork.current
+    LaunchedEffect(workspace, artworkNetwork) {
+        snapshotFlow { artworkNetwork.value }.drop(1).collectLatest { network ->
+            if (network != null) {
+                delay(1_500)
+                workspace.library?.recoverArtwork()
+                media.refreshMetadata()
+            }
+        }
+    }
     val selected = navigation.selected
     val host = workspace.host
     val configuration = LocalConfiguration.current
@@ -269,7 +285,7 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     SideEffect {
         navigation.mediaKey = { media.key(it, workspace.library) }
         navigation.appBack = when {
-            selected?.kind == AppKind.AUDIO -> ({ if (library?.back() != true) navigation.home() })
+            selected?.kind == AppKind.AUDIO -> ({ if (library?.takeIf { it.app.component == selected.component }?.back() != true) navigation.home() })
             selectedHost != null -> selectedHost::back
             else -> null
         }
@@ -284,7 +300,10 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     SideEffect { navigation.rotary = if (mapVisible && !navigation.dashboard) mapScene.rotary else null }
     val mapBackdrop = appVisible && selectedHost?.app?.kind == AppKind.MAP && selectedHost.error == null
     val denseChrome = mapVisible || mapBackdrop
-    val album = rememberArtwork((if (playerVisible) playerTrack else currentTrack)?.artwork)
+    val displayedTrack = if (playerVisible) playerTrack else currentTrack
+    val album = rememberArtwork(displayedTrack?.artwork ?: library?.takeIf {
+        it.app.component.packageName == displayedTrack?.packageName
+    }?.cachedArtwork(displayedTrack?.mediaId))
     val wallpaperVersion by app.wallpaper.version.collectAsStateWithLifecycle()
     val wallpaper by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, wallpaperVersion) {
         value = if (wallpaperVersion == 0L) null else withContext(Dispatchers.IO) { app.wallpaper.read()?.asImageBitmap() }
@@ -297,6 +316,7 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     val optionsTrack = if (playerVisible) playerTrack else hostedPlayer?.templatedTrack
     val queueTrack = optionsTrack?.takeIf { it.hasUpcomingTracks }
     val queueOpen = navigation.queue && queueTrack != null
+    val queueShortcut = playerVisible && queueTrack != null && displayWidth >= 600.dp
     val playerLibrary = libraryPlayer?.app?.takeIf { playerVisible && it in audioApps }
     LaunchedEffect(playerVisible, hostedPlayer, optionsTrack?.packageName) {
         navigation.queue = false
@@ -304,13 +324,14 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     }
     LaunchedEffect(queueTrack == null) { if (queueTrack == null) navigation.queue = false }
     val hostedSearch = hostedPage?.template is SearchTemplate
-    val searchInToolbar = browser?.supportsSearch == true || hostedSearch
-    var mediaQuery by remember(library) { mutableStateOf("") }
+    val mediaSections = browser?.sections.orEmpty()
+    val compactSections = displayHeight < 410.dp && mediaSections.count { it.entries.size > 1 } == 2
+    var showMainSections by remember(browser, mediaSections.firstOrNull()?.selectedId) { mutableStateOf(false) }
+    val mediaQuery = browser?.page?.folder?.query
     val pageState = rememberSaveableStateHolder()
-    val browsePaging = browser?.page?.let { (it.folder?.page ?: 0) > 0 || it.more } == true
     val lyricsVisible = playerVisible && navigation.lyrics
     val adjustableSpeed = optionsTrack?.supports(PlaybackState.ACTION_SET_PLAYBACK_SPEED) == true
-    val showPlayerOptions = !lyricsVisible && !queueOpen && (queueTrack != null || playerLibrary != null || adjustableSpeed)
+    val showPlayerOptions = !lyricsVisible && !queueOpen && (!queueShortcut && queueTrack != null || playerLibrary != null || adjustableSpeed)
     LaunchedEffect(showPlayerOptions) { if (!showPlayerOptions) navigation.playerOptions = false }
     var appPageCount by remember { mutableIntStateOf(1) }
     val appPager = rememberPagerState { appPageCount }
@@ -338,7 +359,8 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                 val mapWidthPx = with(density) { (maxWidth - mediaWidth - 104.dp).coerceAtLeast(1.dp).toPx() }
                 val mediaWidthPx = with(density) { mediaWidth.toPx() }
                 val pillTrack = currentTrack?.takeUnless {
-                    playerVisible || hostedPlayer != null || phoneVisible || splitVisible || (hostedSearch && maxHeight <= 420.dp)
+                    playerVisible || hostedPlayer != null || phoneVisible || splitVisible || (hostedSearch && maxHeight <= 420.dp) ||
+                        (browser != null && it.title.isNullOrBlank())
                 }
                 val bottomOverlay = if (compactCall != null || pillTrack != null) 80.dp else 0.dp
                 val mapBounds = if (splitVisible) Modifier.fillMaxSize()
@@ -409,20 +431,22 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                 val pageEntrance = Modifier.carEntrance(listOf(navigation.notificationsOpen, navigation.phoneOpen, navigation.player,
                     navigation.tool, selected?.component))
                 Column(Modifier.fillMaxSize().padding(start = 96.dp, top = 12.dp, end = 16.dp, bottom = 8.dp)
-                    .then(if (mapVisible) Modifier else pageEntrance), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    .then(if (mapVisible) Modifier else pageEntrance), verticalArrangement = Arrangement.spacedBy(if (browser != null) 8.dp else 12.dp)) {
                     if (!mapVisible) {
-                        val toolbarButtonSize = if (playerVisible || hostedPlayer != null || hostedSearch) 56.dp else 68.dp
+                        val toolbarButtonSize = if (browser != null || playerVisible || hostedPlayer != null || hostedSearch) 56.dp else 68.dp
                         if (!phoneVisible) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (selected != null || navigation.player || navigation.notificationsOpen || navigation.tool != null) {
                                 GlassIconButton(CarSymbol.Back, stringResource(R.string.back), { navigation.back(exit) }, size = toolbarButtonSize)
                             }
                             if (titlePackage != null && !navigation.notificationsOpen && navigation.tool == null) PackageIcon(titlePackage, Modifier.size(32.dp))
-                            if (!hostedSearch) Column(if (searchInToolbar) Modifier.widthIn(max = 128.dp) else Modifier.weight(1f)) {
+                            if (!hostedSearch) Column(Modifier.weight(1f)) {
                                 if (playerVisible && !queueOpen && playerTrack != null) Text(
                                     if (lyricsVisible) playerTrack.artist.orEmpty() else stringResource(R.string.now_playing),
                                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (mediaQuery != null) Text(stringResource(R.string.media_search_results),
+                                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                                 Text(when {
                                     navigation.notificationsOpen -> stringResource(R.string.notifications)
                                     navigation.tool != null -> stringResource(checkNotNull(navigation.tool).title)
@@ -430,19 +454,30 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                                     lyricsVisible -> playerTrack?.title ?: stringResource(R.string.lyrics)
                                     navigation.player -> apps.firstOrNull { it.component.packageName == playerTrack?.packageName }?.label
                                         ?: stringResource(R.string.now_playing)
-                                    browser != null -> browser.page.folder?.title ?: browser.app.label
+                                    browser != null -> when {
+                                        compactSections && !showMainSections -> mediaSections.first().let { menu ->
+                                            menu.entries.first { it.id == menu.selectedId }.title
+                                        }
+                                        mediaSections.lastOrNull()?.entries?.size?.let { it > 1 } == true -> browser.app.label
+                                        else -> browser.page.folder?.title ?: browser.app.label
+                                    }
                                     selected?.kind == AppKind.MESSAGING -> selected.label
                                     hostedPage != null -> hostedPage.template.pageTitle().ifBlank { hostedPage.app.label }
                                     else -> stringResource(R.string.your_apps)
                                 }, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            if (browser?.supportsSearch == true) {
-                                val search = { browser.search(mediaQuery) }
-                                CarSearchField(mediaQuery, { mediaQuery = it.take(200) }, stringResource(R.string.search), browser::search, Modifier.weight(1f))
-                                GlassIconButton(CarSymbol.Search, stringResource(R.string.search), search, enabled = mediaQuery.isNotBlank())
+                            if (compactSections) GlassIconButton(CarSymbol.Library, stringResource(R.string.media_switch_section),
+                                { showMainSections = !showMainSections }, selected = showMainSections, size = 56.dp)
+                            if (browser?.supportsSearch == true && browser.page.folder != null) {
+                                val keyboard = LocalCarKeyboard.current
+                                val hint = stringResource(R.string.media_search_hint)
+                                val search: () -> Unit = { keyboard(CarKeyboardRequest(mediaQuery.orEmpty(), hint, {}, browser::search)) }
+                                val label = stringResource(R.string.search)
+                                if (displayWidth >= 560.dp) CarTextButton(label, search, symbol = CarSymbol.Search, size = 56.dp)
+                                else GlassIconButton(CarSymbol.Search, label, search, size = 56.dp)
                             }
                             if (hostedPage != null && !queueOpen) HostedToolbarActions(hostedPage)
-                            if (notice != null) HostNotice(notice, host::dismissNotice, Modifier.widthIn(max = if (searchInToolbar) 208.dp else 280.dp))
+                            if (notice != null) HostNotice(notice, host::dismissNotice, Modifier.widthIn(max = if (hostedSearch) 208.dp else 280.dp))
                             if (navigation.notificationsOpen && notices.isNotEmpty()) Text(notices.size.toString(),
                                 style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
                             if (selected == null && !navigation.player && !navigation.notificationsOpen && navigation.tool == null) LauncherPageIndicator(appPager)
@@ -453,6 +488,8 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                                     },
                                     selected = lyricsVisible, size = toolbarButtonSize)
                             }
+                            if (queueShortcut && !queueOpen && !lyricsVisible) GlassIconButton(CarSymbol.Queue,
+                                stringResource(R.string.up_next), { navigation.queue = true }, size = toolbarButtonSize)
                             if (showPlayerOptions) GlassIconButton(CarSymbol.More, stringResource(R.string.player_options),
                                 { navigation.playerOptions = true }, selected = navigation.playerOptions, size = toolbarButtonSize)
                         }
@@ -469,21 +506,37 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                                 Modifier.fillMaxWidth().weight(1f), packageFilter = selected.component.packageName)
                             lyricsVisible -> LyricsContent(playerTrack, app.lyrics, control,
                                 { libraryPlayer?.seekTo(it) ?: media.seekTo(it, playerTrack?.packageName) }, Modifier.fillMaxWidth().weight(1f))
-                            queueOpen && queueTrack != null -> MediaQueue(queueTrack, { item ->
-                                val jumped = if (hostedPlayer != null) hostedPlayer.mediaJumpTo(item)
-                                    else libraryPlayer?.jumpTo(item) ?: media.jumpTo(item, queueTrack.packageName)
-                                if (jumped) navigation.queue = false
-                                jumped
-                            }, Modifier.fillMaxWidth().weight(1f))
+                             queueOpen && queueTrack != null -> {
+                                 val queueLibrary = library?.takeIf { it.app.component.packageName == queueTrack.packageName }
+                                 MediaQueue(queueTrack, if (hostedPlayer != null) rememberArtwork(queueTrack.artwork) else album,
+                                     hostedPlayer?.let { it::mediaControl } ?: control, { item ->
+                                         val jumped = if (hostedPlayer != null) hostedPlayer.mediaJumpTo(item)
+                                             else libraryPlayer?.jumpTo(item) ?: media.jumpTo(item, queueTrack.packageName)
+                                         if (jumped) navigation.queue = false
+                                         jumped
+                                     }, Modifier.fillMaxWidth().weight(1f), { queueLibrary?.cachedArtwork(it) })
+                             }
                             navigation.player -> MediaPlayer(playerTrack, control, Modifier.fillMaxWidth().weight(1f),
                                 if (selected?.kind == AppKind.AUDIO || libraryPlayer != null) library?.playbackError else null,
                                 bitmap = album, seekTo = { libraryPlayer?.seekTo(it) ?: media.seekTo(it, playerTrack?.packageName) },
                                 customAction = { libraryPlayer?.customAction(it) ?: media.customAction(it, playerTrack?.packageName) })
                             browser != null -> {
-                                val folder = browser.page.folder
-                                val stateKey = "${browser.app.component.flattenToString()}/${Uri.encode(folder?.id.orEmpty())}/${folder?.page ?: 0}"
-                                pageState.SaveableStateProvider(stateKey) {
-                                    MediaLibraryContent(browser, { navigation.player = true }, Modifier.fillMaxWidth().weight(1f))
+                                Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    mediaSections.forEachIndexed { level, sections ->
+                                        if (!compactSections || level == (if (showMainSections) 0 else 1)) {
+                                            MediaSectionTabs(sections, compact = level > 0) {
+                                                showMainSections = false
+                                                browser.selectSection(level, it)
+                                            }
+                                        }
+                                    }
+                                    val stateKey = browser.app.component.flattenToString() + browser.location.joinToString("/", prefix = "/") { Uri.encode(it) } +
+                                        "/${browser.page.folder?.page ?: 0}"
+                                    pageState.SaveableStateProvider(stateKey) {
+                                        MediaLibraryContent(browser, { navigation.player = true },
+                                            { if (browser.canRefresh) browser.refresh() else workspace.open(browser.app) },
+                                            Modifier.fillMaxWidth().weight(1f))
+                                    }
                                 }
                             }
                             hostedPage != null -> key(hostedPage) {
@@ -496,13 +549,17 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                             }
                         }
                     } else Spacer(Modifier.weight(1f))
-                    if (compactCall != null || pillTrack != null || browsePaging) MediaFooter(browser, Modifier.align(Alignment.CenterHorizontally)) {
+                    if (compactCall != null || pillTrack != null) Box(
+                        Modifier.align(Alignment.CenterHorizontally).widthIn(max = if (browser != null && compactCall == null) 760.dp else 440.dp)
+                            .fillMaxWidth(), contentAlignment = Alignment.Center
+                    ) {
                         val opacity = if (denseChrome) .9f else .72f
                         when {
                             compactCall != null -> CallPill(compactCall, calls, navigation::phone, Modifier.carEntrance(compactCall.key), opacity)
-                            pillTrack != null -> MiniPlayer(pillTrack, openPlayer, miniControl, Modifier.fillMaxWidth(), opacity)
-                            else -> Text(stringResource(R.string.media_page, (browser?.page?.folder?.page ?: 0) + 1),
-                                style = MaterialTheme.typography.titleMedium)
+                            pillTrack != null -> MiniPlayer(pillTrack, {
+                                if (browser?.app?.component?.packageName == pillTrack.packageName) navigation.player = true
+                                else openPlayer()
+                            }, miniControl, Modifier.fillMaxWidth(), opacity, artwork = album, dock = browser != null)
                         }
                     }
                 }
@@ -530,7 +587,7 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                 if (navigation.playerOptions && showPlayerOptions) {
                     val dismiss = { navigation.playerOptions = false }
                     MediaPlayerOptions(optionsTrack,
-                        openQueue = if (queueTrack != null) ({ dismiss(); navigation.queue = true }) else null,
+                        openQueue = if (queueTrack != null && !queueShortcut) ({ dismiss(); navigation.queue = true }) else null,
                         openLibrary = playerLibrary?.let { { dismiss(); workspace.open(it) } },
                         setSpeed = if (adjustableSpeed) ({ speed -> hostedPlayer?.mediaSpeed(speed)
                             ?: libraryPlayer?.setSpeed(speed) ?: media.setSpeed(speed, optionsTrack?.packageName) }) else null,
@@ -626,28 +683,12 @@ private fun CarRailButton(symbol: CarSymbol, label: String, click: () -> Unit, s
 }
 
 @Composable
-private fun MediaFooter(browser: MediaLibrary?, modifier: Modifier, content: @Composable () -> Unit) {
-    val page = browser?.page
-    val paging = page != null && ((page.folder?.page ?: 0) > 0 || page.more)
-    Row(modifier.widthIn(max = if (paging) 620.dp else 440.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (paging) GlassIconButton(CarSymbol.PagePrevious, stringResource(R.string.previous_page), { browser.changePage(-1) },
-            enabled = !page.loading && (page.folder?.page ?: 0) > 0)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            content()
-        }
-        if (paging) GlassIconButton(CarSymbol.PageNext, stringResource(R.string.next_page), { browser.changePage(1) },
-            enabled = !page.loading && page.more)
-    }
-}
-
-@Composable
-private fun MiniPlayer(track: NowPlaying, open: () -> Unit, control: (Long) -> Boolean, modifier: Modifier, opacity: Float) {
+private fun MiniPlayer(track: NowPlaying, open: () -> Unit, control: (Long) -> Boolean, modifier: Modifier, opacity: Float,
+    artwork: android.graphics.Bitmap?, dock: Boolean = false) {
     val label = stringResource(R.string.now_playing)
-    val artwork = rememberArtwork(track.artwork)
     AlbumSceneTheme(artwork, dense = false) {
-        GlassSurface(modifier.widthIn(max = 440.dp).fillMaxWidth().height(68.dp)
-            .semantics { contentDescription = "$label: ${track.title.orEmpty()}" }, onClick = open, shape = CircleShape,
+        GlassSurface(modifier.height(68.dp).semantics { contentDescription = "$label: ${track.title.orEmpty()}" },
+            onClick = open, shape = if (dock) CarPanelShape else CircleShape,
             opacity = opacity, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
             if (LocalCarDark.current && LocalAppSettings.current.artworkBackground && artwork != null) {
                 AlbumBackdrop(artwork, Modifier.matchParentSize(), radius = 24.dp)
@@ -657,8 +698,12 @@ private fun MiniPlayer(track: NowPlaying, open: () -> Unit, control: (Long) -> B
                 Row(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (showArtwork) ArtworkImage(artwork, Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)))
-                    Text(track.title ?: label, style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text(track.title ?: label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val subtitle = track.artist?.takeIf(String::isNotBlank) ?: track.album
+                        if (dock && !subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     PlaybackControls(track, { control(it) }, size = 48.dp, playSize = 52.dp, plain = true)
                 }
             }

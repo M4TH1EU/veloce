@@ -20,6 +20,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionToken
 import androidx.media3.session.SessionCommands
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ch.broillet.veloce.apps.CarApp
@@ -33,7 +34,7 @@ enum class MediaPresentation { LIST, COVER, CATEGORY }
 data class MediaEntry(val id: String, val title: String, val subtitle: String, val browsable: Boolean, val playable: Boolean,
     val item: MediaItem,
     val artwork: MediaArtwork? = null, val presentation: MediaPresentation = if (browsable) MediaPresentation.COVER else MediaPresentation.LIST,
-    val childBrowsableStyle: Int = 0, val childPlayableStyle: Int = 0)
+    val childBrowsableStyle: Int = 0, val childPlayableStyle: Int = 0, val groupTitle: String? = null)
 data class MediaFolder(val id: String, val title: String, val page: Int = 0, val query: String? = null,
     val browsableStyle: Int = 0, val playableStyle: Int = 0)
 data class LibraryPage(
@@ -44,6 +45,8 @@ data class LibraryPage(
     val error: String? = null,
 )
 
+internal data class MediaSections(val entries: List<MediaEntry>, val selectedId: String)
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class MediaLibrary(context: Context, val app: CarApp, private val log: (String) -> Unit) : Closeable {
     private val context = context.applicationContext
@@ -52,13 +55,14 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
     private var browser: MediaBrowser? = null
     private var legacy: LegacyPlayback? = null
     private var load: Job? = null
-    private val path = ArrayDeque<MediaFolder>()
+    private var path by mutableStateOf(emptyList<MediaFolder>())
+    private val sectionMenus = mutableStateMapOf<String, MediaSections>()
     private var subscribed: String? = null
     private var closed = false
-    private var searchReady: Pair<String, CompletableDeferred<Unit>>? = null
+    private var searchReady: Pair<String, CompletableDeferred<Int>>? = null
     private data class CachedPage(val entries: List<MediaEntry>, val more: Boolean? = null)
     private val pages = LinkedHashMap<MediaFolder, CachedPage>()
-    private var fullFolder: Pair<MediaFolder, List<MediaEntry>>? = null
+    private val fullFolders = LinkedHashMap<MediaFolder, List<MediaEntry>>()
     var supportsSearch by mutableStateOf(false)
         private set
     var page by mutableStateOf(LibraryPage())
@@ -67,6 +71,15 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
         private set
     var playbackError by mutableStateOf<String?>(null)
         private set
+
+    internal val sections: List<MediaSections> get() {
+        if (closed || path.any { it.query != null } || path.size > 3) return emptyList()
+        return path.zipWithNext { parent, child ->
+            sectionMenus[parent.id]?.takeIf { menu -> menu.entries.any { it.id == child.id } }?.copy(selectedId = child.id)
+        }.filterNotNull().takeIf { it.size == path.size - 1 }.orEmpty()
+    }
+    internal val location: List<String> get() = path.map { it.id }
+    internal val canRefresh: Boolean get() = !closed && page.folder != null
 
     private val listener = object : MediaBrowser.Listener {
         override fun onError(controller: MediaController, sessionError: SessionError) {
@@ -82,7 +95,7 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
             if (!closed && path.lastOrNull()?.query == null && parentId == path.lastOrNull()?.id) refresh()
         }
         override fun onSearchResultChanged(browser: MediaBrowser, query: String, itemCount: Int, params: LibraryParams?) {
-            if (!closed && searchReady?.first == query) searchReady?.second?.complete(Unit)
+            if (!closed && searchReady?.first == query) searchReady?.second?.complete(itemCount)
         }
         override fun onCustomLayoutChanged(controller: MediaController, layout: List<CommandButton>) { publish() }
         override fun onMediaButtonPreferencesChanged(controller: MediaController, mediaButtonPreferences: List<CommandButton>) { publish() }
@@ -112,12 +125,12 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
                 val rootResult = withTimeout(8_000) { connected.getLibraryRoot(null).await() }
                 val root = rootResult.valueOrThrow()
                 check(root.mediaId.isNotEmpty()) { "The media app returned an empty library root" }
-                path.add(MediaFolder(root.mediaId, app.label,
+                path = listOf(MediaFolder(root.mediaId, app.label,
                     browsableStyle = root.mediaMetadata.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE)
                         .takeIf { it != 0 } ?: rootResult.params?.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE),
                     playableStyle = root.mediaMetadata.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE)
                         .takeIf { it != 0 } ?: rootResult.params?.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE)))
-                refresh()
+                loadPage()
             } catch (timeout: TimeoutCancellationException) {
                 log("Media library ${app.label}: connection/root request timed out")
                 page = page.copy(loading = false, error = "The media app did not respond. Reopen it to retry.")
@@ -131,65 +144,123 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
     }
 
     fun open(entry: MediaEntry) {
+        val parent = path.lastOrNull() ?: return
         if (closed || !entry.browsable || path.size >= 32 || path.any { it.id == entry.id }) return
-        val parent = path.lastOrNull()
-        path.add(MediaFolder(entry.id, entry.title,
-            browsableStyle = entry.childBrowsableStyle.takeIf { it != 0 } ?: parent?.browsableStyle ?: 0,
-            playableStyle = entry.childPlayableStyle.takeIf { it != 0 } ?: parent?.playableStyle ?: 0))
-        refresh()
+        navigate(path + entry.folder(parent))
     }
 
+    internal fun selectSection(level: Int, entry: MediaEntry) {
+        val parent = path.getOrNull(level) ?: return
+        val menu = sectionMenus[parent.id] ?: return
+        if (closed || path.getOrNull(level + 1)?.id == entry.id || entry !in menu.entries) return
+        sectionMenus[parent.id] = menu.copy(selectedId = entry.id)
+        navigate(path.take(level + 1) + entry.folder(parent))
+    }
+
+    private fun MediaEntry.folder(parent: MediaFolder) = MediaFolder(id, title,
+        browsableStyle = childBrowsableStyle.takeIf { it != 0 } ?: parent.browsableStyle,
+        playableStyle = childPlayableStyle.takeIf { it != 0 } ?: parent.playableStyle)
+
     fun back(): Boolean {
-        if (path.size <= 1 || closed) return false
-        path.removeLast()
-        refresh()
+        if (path.size <= 1 || closed || sections.isNotEmpty()) return false
+        navigate(path.dropLast(1))
         return true
     }
 
     fun search(query: String) {
         val text = query.trim().take(200)
-        if (closed || !supportsSearch || text.isEmpty() || path.size >= 32) return
-        val parent = path.lastOrNull()
-        path.add(MediaFolder("search:$text", "Search: $text", query = text,
-            browsableStyle = parent?.browsableStyle ?: 0, playableStyle = parent?.playableStyle ?: 0))
-        refresh()
+        if (closed || !supportsSearch || text.isEmpty()) return
+        val current = path.lastOrNull() ?: return
+        if (current.query == text && page.error == null) return
+        val base = if (current.query == null) path else path.dropLast(1)
+        if (base.size >= 32) return
+        val folder = MediaFolder("search:$text", text, query = text)
+        invalidate(folder)
+        navigate(base + folder)
+    }
+
+    private fun navigate(destination: List<MediaFolder>) {
+        path = destination
+        playbackError = null
+        loadPage(reload = destination.last().query == null)
     }
 
     fun changePage(delta: Int) {
         val folder = path.lastOrNull() ?: return
-        if (page.loading || (delta > 0 && !page.more) || folder.page + delta < 0) return
-        path.removeLast()
-        path.add(folder.copy(page = folder.page + delta))
+        if (closed || page.loading || (delta > 0 && !page.more) || folder.page + delta < 0) return
+        path = path.dropLast(1) + folder.copy(page = folder.page + delta)
         loadPage()
     }
 
-    fun refresh() {
-        pages.clear()
-        fullFolder = null
-        loadPage()
+    fun refresh() = loadPage(reload = true)
+
+    internal fun recoverArtwork() {
+        if (closed) return
+        publish()
+        if (!page.loading && (page.error != null ||
+                page.entries.any { it.artwork == null && (it.playable || it.presentation == MediaPresentation.COVER) })) {
+            refresh()
+        }
+    }
+
+    internal fun cachedArtwork(mediaId: String?): MediaArtwork? {
+        if (mediaId.isNullOrBlank()) return null
+        return sequenceOf(page.entries.asSequence(), pages.values.asSequence().flatMap { it.entries.asSequence() },
+            fullFolders.values.asSequence().flatMap { it.asSequence() })
+            .flatten().firstNotNullOfOrNull { if (it.id == mediaId) it.artwork else null }
+    }
+
+    private fun invalidate(folder: MediaFolder) {
+        val base = folder.copy(page = 0)
+        pages.keys.removeAll { it.copy(page = 0) == base }
+        fullFolders.remove(base)
     }
 
     private fun cache(folder: MediaFolder, page: CachedPage) {
         pages[folder] = page
-        while (pages.size > 4) pages.remove(pages.keys.first())
+        while (pages.size > 12) pages.remove(pages.keys.first())
     }
 
-    private fun localPage(folder: MediaFolder): LibraryPage? = fullFolder?.takeIf { it.first == folder.copy(page = 0) }?.second?.let { entries ->
+    private fun localPage(folder: MediaFolder): LibraryPage? = fullFolders[folder.copy(page = 0)]?.let { entries ->
         val start = folder.page.toLong() * PAGE_SIZE
         LibraryPage(folder, entries.drop(start.coerceAtMost(entries.size.toLong()).toInt()).take(PAGE_SIZE),
             loading = false, more = start + PAGE_SIZE < entries.size)
     }
 
-    private fun loadPage() {
+    private fun publishPage(result: LibraryPage) {
+        val folder = checkNotNull(result.folder)
+        if (folder.page == 0 && folder.query == null && !result.more &&
+            (path.size == 1 || path.size == 2 && sections.isNotEmpty())) {
+            val entries = result.entries
+            // Only small directories of browse shortcuts become tabs. Leave actual content in the catalog.
+            if (entries.size in 1..4 && entries.map { it.id }.toSet().size == entries.size &&
+                entries.all { it.browsable && !it.playable && it.groupTitle == null && it.id.isNotBlank() &&
+                    path.none { parent -> parent.id == it.id } &&
+                    (it.presentation == MediaPresentation.CATEGORY || it.artwork == null) &&
+                    it.item.mediaMetadata.mediaType !in collectionTypes }) {
+                val previous = sectionMenus[folder.id]?.selectedId
+                val selected = entries.firstOrNull { it.id == previous } ?: entries.first()
+                sectionMenus[folder.id] = MediaSections(entries, selected.id)
+                navigate(path + selected.folder(folder))
+                return
+            }
+            sectionMenus.remove(folder.id)
+        }
+        page = result
+    }
+
+    private fun loadPage(reload: Boolean = false) {
         val client = browser ?: return
         val folder = path.lastOrNull() ?: return
         if (closed) return
         load?.cancel()
-        localPage(folder)?.let { page = it; return }
-        val cached = pages[folder]
-        val displayed = cached?.entries ?: page.entries.takeIf { page.folder == folder }.orEmpty()
-        page = LibraryPage(folder, displayed, loading = cached?.more == null, more = cached?.more == true)
-        if (cached?.more != null) return
+        val local = localPage(folder)
+        val saved = pages[folder]
+        val cached = saved.takeUnless { reload }
+        val displayed = if (reload && folder.id in sectionMenus) emptyList()
+            else local?.entries ?: saved?.entries ?: page.entries.takeIf { page.folder == folder }.orEmpty()
+        val more = local?.more ?: saved?.more ?: (page.folder == folder && page.more)
+        page = LibraryPage(folder, displayed, loading = true, more = more)
         val subscription = folder.id.takeIf { folder.query == null }
         if (subscribed != subscription) {
             if (client.isSessionCommandAvailable(SessionCommand.COMMAND_CODE_LIBRARY_UNSUBSCRIBE)) subscribed?.let { client.unsubscribe(it) }
@@ -202,32 +273,38 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
                 client.subscribe(folder.id, params)
             }
         }
-        load = scope.launch {
-            val ready = folder.query?.takeIf { cached == null }?.let { it to CompletableDeferred<Unit>() }
+        if (!reload && local != null) { publishPage(local); return }
+        if (cached?.more != null) { publishPage(LibraryPage(folder, displayed, false, cached.more)); return }
+        val request = scope.launch(start = CoroutineStart.LAZY) {
+            val ready = folder.query?.takeIf { cached == null && (folder.page == 0 || reload) }?.let { it to CompletableDeferred<Int>() }
             try {
-                if (ready != null) withTimeout(8_000) {
+                val count = if (ready != null) withTimeout(8_000) {
                     searchReady = ready
                     val result = client.search(ready.first, null).await()
                     check(result.resultCode == LibraryResult.RESULT_SUCCESS) { "Search refused (code ${result.resultCode})" }
                     ready.second.await()
-                }
+                } else null
                 suspend fun fetch(index: Int): List<MediaEntry> = withTimeout(8_000) {
+                    if (count != null && index.toLong() * PAGE_SIZE >= count) return@withTimeout emptyList()
                     val result = if (folder.query == null) client.getChildren(folder.id, index, PAGE_SIZE, null).await()
                         else client.getSearchResult(folder.query, index, PAGE_SIZE, null).await()
                     result.valueOrThrow().take(MAX_LOCAL_ITEMS).map { entry(it, folder) }
                 }
                 fun installFull(entries: List<MediaEntry>) {
                     log("Media library ${app.label}: locally paging ${entries.size} returned items")
-                    fullFolder = folder.copy(page = 0) to entries
-                    page = checkNotNull(localPage(folder))
+                    fullFolders[folder.copy(page = 0)] = entries
+                    while (fullFolders.size > 2) fullFolders.remove(fullFolders.keys.first())
+                    publishPage(checkNotNull(localPage(folder)))
                 }
                 val entries = cached?.entries ?: fetch(folder.page)
+                if (reload) invalidate(folder)
                 if (entries.size > PAGE_SIZE) { installFull(entries); return@launch }
                 if (entries.size < PAGE_SIZE) {
                     cache(folder, CachedPage(entries, false))
-                    page = LibraryPage(folder, entries, loading = false)
+                    publishPage(LibraryPage(folder, entries, loading = false))
                     return@launch
                 }
+                cache(folder, CachedPage(entries))
                 page = LibraryPage(folder, entries, loading = true)
                 val nextFolder = folder.copy(page = folder.page + 1)
                 val next = try { pages[nextFolder]?.entries ?: fetch(nextFolder.page) }
@@ -239,12 +316,14 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
                 if (next.isNotEmpty() && !more) log("Media library ${app.label}: service repeated its previous page")
                 cache(folder, CachedPage(entries, more))
                 if (more) cache(nextFolder, CachedPage(next, if (next.size < PAGE_SIZE) false else null))
-                page = LibraryPage(folder, entries, loading = false, more = more)
+                publishPage(LibraryPage(folder, entries, loading = false, more = more))
             } catch (timeout: TimeoutCancellationException) { libraryFailure(IllegalStateException("Library request timed out")) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { libraryFailure(failure) }
             finally { if (searchReady === ready) searchReady = null }
         }
+        load = request
+        request.start()
     }
 
     private fun Bundle?.style(key: String): Int = this?.getInt(key, 0) ?: 0
@@ -254,15 +333,20 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
         val browsable = metadata.isBrowsable == true
         val style = metadata.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_SINGLE_ITEM).takeIf { it != 0 }
             ?: if (browsable) folder.browsableStyle else folder.playableStyle
-        val collection = metadata.mediaType == MediaMetadata.MEDIA_TYPE_ALBUM || metadata.mediaType == MediaMetadata.MEDIA_TYPE_PLAYLIST ||
+        val collection = metadata.mediaType in collectionTypes ||
             (browsable && (metadata.artworkUri != null || metadata.artworkData != null))
-        val presentation = if (!browsable && !collection) MediaPresentation.LIST
-            else if (style == MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_CATEGORY_GRID_ITEM) MediaPresentation.CATEGORY
-            else MediaPresentation.COVER
+        val presentation = when {
+            browsable && (style == MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_CATEGORY_GRID_ITEM ||
+                style == MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_CATEGORY_LIST_ITEM) -> MediaPresentation.CATEGORY
+            !browsable && !collection || style == MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM -> MediaPresentation.LIST
+            else -> MediaPresentation.COVER
+        }
         return MediaEntry(item.mediaId, (metadata.displayTitle ?: metadata.title)?.toString() ?: item.mediaId,
             (metadata.subtitle ?: metadata.artist)?.toString().orEmpty(), browsable, metadata.isPlayable == true, item,
-            MediaArtwork(metadata.artworkUri, metadata.artworkData), presentation,
-            metadata.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE), metadata.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE))
+            metadata.artwork(),
+            presentation, metadata.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE),
+            metadata.extras.style(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE),
+            metadata.extras?.getString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE)?.takeIf(String::isNotBlank))
     }
 
     fun play(entry: MediaEntry): Boolean {
@@ -390,18 +474,24 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
             val window = Timeline.Window()
             val timeline = client.currentTimeline
             buildList {
-                for (index in 0 until minOf(timeline.windowCount, 500)) {
+                val shuffle = client.shuffleModeEnabled
+                var index = timeline.getFirstWindowIndex(shuffle)
+                repeat(minOf(timeline.windowCount, 500)) {
+                    if (index !in 0 until timeline.windowCount) return@buildList
                     val item = timeline.getWindow(index, window).mediaItem
-                    val title = (item.mediaMetadata.displayTitle ?: item.mediaMetadata.title)?.toString()?.takeIf(String::isNotBlank)
-                        ?: continue
-                    add(QueueTrack(index.toLong(), title, item.mediaMetadata.artist?.toString(), item.mediaId))
+                    val details = item.mediaMetadata
+                    val title = (details.displayTitle ?: details.title)?.toString()?.takeIf(String::isNotBlank)
+                    if (title != null) add(QueueTrack(index.toLong(), title,
+                        (details.subtitle ?: details.artist ?: details.albumTitle)?.toString(), item.mediaId, details.artwork()))
+                    index = timeline.getNextWindowIndex(index, Player.REPEAT_MODE_OFF, shuffle)
                 }
             }
         } else emptyList()
         if (queue.isNotEmpty() && client.isCommandAvailable(Player.COMMAND_SEEK_TO_MEDIA_ITEM)) actions = actions or PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM
+        val current = client.currentMediaItem
         nowPlaying = NowPlaying(app.component.packageName, (metadata.displayTitle ?: metadata.title)?.toString(),
             metadata.artist?.toString(), client.isPlaying || (client.playWhenReady && client.playbackState == Player.STATE_BUFFERING), actions,
-            MediaArtwork(metadata.artworkUri, metadata.artworkData),
+            metadata.artwork() ?: current?.mediaMetadata?.artwork(),
             buttons(client).map { button ->
                 val localIcon = CommandButton.getIconResIdForIconConstant(button.icon)
                 MediaAction(button.sessionCommand!!.customAction, button.displayName.toString(),
@@ -409,10 +499,13 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
                     if (localIcon != 0) context.packageName else app.component.packageName, button.iconUri, button.isEnabled)
             }, client.playbackParameters.speed,
             positionMs = client.currentPosition, durationMs = client.duration.takeIf { it > 0 } ?: 0,
-            updatedAtMs = SystemClock.elapsedRealtime(), advancing = client.isPlaying, mediaId = client.currentMediaItem?.mediaId,
+            updatedAtMs = SystemClock.elapsedRealtime(), advancing = client.isPlaying, mediaId = current?.mediaId,
             album = metadata.albumTitle?.toString(), queue = queue, currentQueueId = client.currentMediaItemIndex.toLong(),
             chapter = metadata.trackNumber?.takeIf { metadata.mediaType == MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER && it > 0 })
     }
+
+    private fun MediaMetadata.artwork(): MediaArtwork? =
+        if (artworkUri == null && artworkData == null) null else MediaArtwork(artworkUri, artworkData)
 
     private fun libraryFailure(failure: Exception) {
         if (closed) return
@@ -438,11 +531,13 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
         searchReady = null
         nowPlaying = null
         pages.clear()
-        fullFolder = null
+        fullFolders.clear()
     }
 
     companion object {
         const val PAGE_SIZE = 40
         private const val MAX_LOCAL_ITEMS = 2_000
+        private val collectionTypes = setOf(MediaMetadata.MEDIA_TYPE_ALBUM, MediaMetadata.MEDIA_TYPE_PLAYLIST,
+            MediaMetadata.MEDIA_TYPE_ARTIST, MediaMetadata.MEDIA_TYPE_PODCAST, MediaMetadata.MEDIA_TYPE_AUDIO_BOOK)
     }
 }

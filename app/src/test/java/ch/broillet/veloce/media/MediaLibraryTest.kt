@@ -148,6 +148,55 @@ class MediaLibraryTest {
         assertEquals(MediaPresentation.LIST, library.page.entries.single().presentation)
     }
 
+    @Test fun recoveringArtworkFillsInMetadataWithoutReopeningTheFolder() {
+        service.get().trackArtwork = false
+        library.connect()
+        await { !library.page.loading }
+        library.open(library.page.entries.first())
+        await { !library.page.loading }
+        assertNull(library.page.entries.single().artwork)
+        assertTrue(library.play(library.page.entries.single()))
+        await { service.get().player.playWhenReady }
+        service.get().trackArtwork = true
+        library.recoverArtwork()
+        await { library.page.entries.singleOrNull()?.artwork != null && !library.page.loading }
+        assertEquals("folder", library.page.folder?.id)
+        assertEquals(Uri.parse("content://test/art/track"), library.cachedArtwork("track")?.uri)
+        assertTrue(service.get().player.playWhenReady)
+        assertTrue(library.back())
+        await { !library.page.loading }
+        assertEquals("root", library.page.folder?.id)
+    }
+
+    @Test fun shortcutDirectoriesOpenOntoContentAndSwitchSectionsWithoutAddingBackSteps() {
+        service.get().shortcutMenus = true
+        library.connect()
+        await { library.page.folder?.id == "home" && !library.page.loading }
+        assertEquals("mix", library.page.entries.single().id)
+        assertEquals(listOf("home", "library"), library.sections.single().entries.map { it.id })
+        assertFalse(library.back())
+
+        library.selectSection(0, library.sections.single().entries.last())
+        await { library.page.folder?.id == "playlists" && !library.page.loading }
+        assertEquals(listOf("library", "playlists"), library.sections.map { it.selectedId })
+        assertEquals("saved-mix", library.page.entries.single().id)
+        library.selectSection(1, library.sections.last().entries.last())
+        await { library.page.folder?.id == "albums" && !library.page.loading }
+        assertEquals("album", library.page.entries.single().id)
+        library.open(library.page.entries.single())
+        await { library.page.folder?.id == "album" && !library.page.loading }
+        assertTrue(library.sections.isEmpty())
+        assertTrue(library.back())
+        assertEquals("album", library.page.entries.single().id)
+        await { !library.page.loading }
+        assertEquals(listOf("library", "albums"), library.sections.map { it.selectedId })
+        assertFalse(library.back())
+        library.selectSection(0, library.sections.first().entries.first())
+        await { library.page.folder?.id == "home" && !library.page.loading }
+        library.selectSection(0, library.sections.first().entries.last())
+        await { library.page.folder?.id == "albums" && !library.page.loading }
+    }
+
     @Test fun nativePlaybackPreservesTheBrowsedRequestInsteadOfRebuildingATrackId() {
         service.get().playbackContext = true
         library.connect()
@@ -248,6 +297,9 @@ class MediaLibraryTest {
         service.get().completeSearch("second")
         await { !library.page.loading }
         assertEquals("second-0", library.page.entries.first().id)
+        assertTrue(library.back())
+        await { !library.page.loading }
+        assertEquals("root", library.page.folder?.id)
     }
 
     @Test fun exposesCustomActionsSpeedAndNativeSeekCommands() {
@@ -347,6 +399,8 @@ class MediaLibraryTest {
         var rootCount = 41
         var repeatPage = false
         var folderHints = false
+        var trackArtwork = true
+        var shortcutMenus = false
         var playbackContext = false
         val receivedItems = mutableListOf<MediaItem>()
         var pendingFolder: SettableFuture<LibraryResult<ImmutableList<MediaItem>>>? = null
@@ -389,6 +443,17 @@ class MediaLibraryTest {
                 override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
                     parentId: String, page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
                     requests.add(Triple(parentId, page, pageSize))
+                    if (shortcutMenus) {
+                        val entries = when (parentId) {
+                            "root" -> listOf(shortcut("home"), shortcut("library"))
+                            "home" -> listOf(item("mix"))
+                            "library" -> listOf(shortcut("playlists"), shortcut("albums"))
+                            "playlists" -> listOf(item("saved-mix"))
+                            "albums" -> listOf(item("album", true))
+                            else -> listOf(item("song"))
+                        }
+                        return Futures.immediateFuture(LibraryResult.ofItemList(entries, params))
+                    }
                     if (parentId == "folder" && delayFolder) return SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>().also { pendingFolder = it }
                     var folder = item("folder", true)
                     if (folderHints) folder = folder.buildUpon().setMediaMetadata(folder.mediaMetadata.buildUpon().setExtras(Bundle().apply {
@@ -396,6 +461,8 @@ class MediaLibraryTest {
                         putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
                     }).build()).build()
                     var track = item("track")
+                    if (!trackArtwork) track = track.buildUpon().setMediaMetadata(track.mediaMetadata.buildUpon()
+                        .setArtworkUri(null).build()).build()
                     if (playbackContext) track = track.buildUpon().setRequestMetadata(MediaItem.RequestMetadata.Builder()
                         .setExtras(Bundle().apply { putString("test.playback.context", "original-context") }).build()).build()
                     val entries = if (parentId == "root") listOf(folder) + (1 until rootCount).map { item("track-$it") } else listOf(track)
@@ -507,6 +574,9 @@ class MediaLibraryTest {
     }
 
     companion object {
+        private fun shortcut(id: String) = MediaItem.Builder().setMediaId(id)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(id).setIsBrowsable(true).setIsPlayable(false).build()).build()
+
         private fun item(id: String, folder: Boolean = false) = MediaItem.Builder().setMediaId(id)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(id).setIsBrowsable(folder).setIsPlayable(!folder).setArtworkUri(Uri.parse("content://test/art/$id"))
                 .setMediaType(if (folder) MediaMetadata.MEDIA_TYPE_FOLDER_MIXED else MediaMetadata.MEDIA_TYPE_MUSIC).build()).build()

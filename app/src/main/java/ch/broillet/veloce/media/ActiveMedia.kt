@@ -21,7 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 data class MediaArtwork(val uri: Uri? = null, val data: ByteArray? = null, val bitmap: Bitmap? = null, val cacheKey: String? = null)
 data class MediaAction(val id: String, val label: String, val iconResource: Int = 0,
     val iconPackage: String? = null, val iconUri: Uri? = null, val enabled: Boolean = true)
-data class QueueTrack(val id: Long, val title: String, val subtitle: String?, val mediaId: String? = null)
+data class QueueTrack(val id: Long, val title: String, val subtitle: String?, val mediaId: String? = null,
+    val artwork: MediaArtwork? = null)
 
 data class NowPlaying(
     val packageName: String,
@@ -123,6 +124,8 @@ class ActiveMedia(context: Context) {
         allTracks.value = snapshots
         current.value = snapshots.getOrNull(controllers.indexOf(active))
     }
+
+    internal fun refreshMetadata() = publish()
 
     private fun controller(packageName: String?): MediaController? = if (packageName == null) selected else
             controllers.firstOrNull { it.packageName == packageName && it.playbackState?.state == PlaybackState.STATE_PLAYING }

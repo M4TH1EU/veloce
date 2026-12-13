@@ -46,6 +46,7 @@ internal enum class CarSymbol(@param:DrawableRes val icon: Int) {
     PageNext(R.drawable.ic_rounded_page_next),
     Shuffle(R.drawable.ic_rounded_shuffle),
     Library(R.drawable.ic_rounded_library),
+    Queue(R.drawable.ic_rounded_queue),
     More(R.drawable.ic_rounded_more),
     Lyrics(R.drawable.ic_rounded_lyrics),
     Music(R.drawable.ic_rounded_music),
