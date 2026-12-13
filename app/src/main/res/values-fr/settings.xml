@@ -1,0 +1,43 @@
+<resources>
+    <string name="settings_connection_summary">USB, Wi-Fi et son</string>
+    <string name="settings_appearance_summary">Thèmes, fond d’écran et horloge</string>
+    <string name="settings_display_summary">Résolution, disposition et applications</string>
+    <string name="settings_navigation_summary">GPS, commandes de la carte et guidage</string>
+    <string name="settings_calls_summary">Autorisations et historique d’appels</string>
+    <string name="settings_media_summary">Alertes, lecture et paroles</string>
+    <string name="settings_today_summary">Météo et agenda</string>
+    <string name="settings_support_summary">Aide et journaux de connexion</string>
+
+    <string name="settings_usb">Connexion USB</string>
+    <string name="settings_usb_detail">Autorise la projection via un câble USB de données.</string>
+    <string name="settings_wireless">Connexion sans fil</string>
+    <string name="settings_wireless_detail">Autorise la projection en Wi-Fi après l’association Bluetooth.</string>
+    <string name="settings_bluetooth_detail">Ouvrez les paramètres Android pour associer une voiture ou changer de périphérique audio.</string>
+    <string name="settings_forward_audio_detail">Transmet les médias compatibles par USB ou Wi-Fi. Android demande l’autorisation de partager l’audio.</string>
+    <string name="settings_bluetooth_audio_detail">Utilise la sortie audio actuelle du téléphone, par exemple un système Bluetooth.</string>
+    <string name="settings_phone_audio">Sortie audio du téléphone</string>
+    <string name="settings_audio_output">Sortie audio actuelle</string>
+    <string name="settings_advanced">Avancé</string>
+    <string name="settings_certificate_detail">Gérez le certificat utilisé pour vous connecter à votre voiture.</string>
+
+    <string name="settings_theme_and_clock">Thème et horloge</string>
+    <string name="settings_car_backgrounds">Fonds d’écran de la voiture</string>
+    <string name="settings_layout">Écran et disposition</string>
+    <string name="settings_display_overrides_detail">Réglez la qualité de l’image, le cadrage et le tactile. Reconnectez la voiture pour appliquer les changements.</string>
+    <string name="settings_apps_and_preview">Applications et aperçu</string>
+    <string name="settings_location">Localisation</string>
+    <string name="settings_maps_and_guidance">Cartes et guidage</string>
+    <string name="settings_call_access">Accès aux appels</string>
+    <string name="settings_open_phone">Ouvrir l’application Téléphone</string>
+    <string name="settings_android_permissions_detail">Consultez ou modifiez les autorisations dans les paramètres Android.</string>
+    <string name="settings_call_history_access">Autoriser l’accès à l’historique d’appels</string>
+    <string name="settings_call_history_detail">Affiche les appels récents et manqués dans la voiture.</string>
+    <string name="settings_notification_access_on">Autorisé. Affiche les notifications et permet de contrôler la lecture dans la voiture.</string>
+    <string name="settings_notice_filters_detail">Choisissez les types de notifications à afficher dans la voiture.</string>
+    <string name="settings_playback">Lecture</string>
+    <string name="settings_weather_and_calendar">Météo et agenda</string>
+    <string name="settings_setup">Configuration</string>
+    <string name="settings_setup_help_detail">Aide pour l’USB, l’association sans fil et l’accès aux médias.</string>
+    <string name="settings_review_setup_detail">Parcourez à nouveau les étapes de configuration.</string>
+    <string name="settings_diagnostics">Diagnostics</string>
+</resources>

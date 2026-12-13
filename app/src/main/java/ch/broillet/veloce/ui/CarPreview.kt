@@ -7,14 +7,13 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -45,7 +44,7 @@ fun CarPreview(model: HomeModel, modifier: Modifier, close: () -> Unit) {
         Box {
             FilledTonalButton(onClick = { menu = true }) { Text(spec.label) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                listOf(ScreenSpec(800, 480, 160), ScreenSpec(1280, 720, 240), ScreenSpec(1920, 1080, 320),
+                listOf(ScreenSpec(800, 400, 160), ScreenSpec(800, 480, 160), ScreenSpec(1280, 720, 240), ScreenSpec(1920, 1080, 320),
                     ScreenSpec(1280, 480, 160), ScreenSpec(1920, 720, 240)).forEach { preset ->
                     DropdownMenuItem(text = { Text(preset.label) }, onClick = {
                         width = preset.width; height = preset.height; density = preset.density; menu = false
@@ -55,7 +54,7 @@ fun CarPreview(model: HomeModel, modifier: Modifier, close: () -> Unit) {
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-            key(spec) { PreviewSurface(model, spec, Modifier.aspectRatio(width.toFloat() / height).clip(RoundedCornerShape(24.dp)), close) }
+            key(spec) { PreviewSurface(model, spec, Modifier.aspectRatio(width.toFloat() / height).clipToBounds(), close) }
         }
     }
     if (custom) ResolutionDialog(spec, { custom = false }) {
@@ -69,7 +68,11 @@ private fun PreviewSurface(model: HomeModel, spec: ScreenSpec, modifier: Modifie
     val navigation = remember { CarNavigation() }
     BackHandler { navigation.back(close) }
     val app = LocalContext.current.applicationContext as VeloceApplication
-    val buttons = remember(navigation) { CarButtons({ navigation.mediaKey?.invoke(it) }, { app.connections.log("Assistant button received (not implemented)") }) }
+    val buttons = remember(navigation) {
+        val media: (Int) -> Unit = { navigation.mediaKey?.invoke(it) ?: app.media.key(it) }
+        CarButtons(media, { app.connections.log("Assistant button received (not implemented)") },
+            call = { navigation.callKey(it, app.carCalls, media) }, rotary = { navigation.rotary?.invoke(it) == true })
+    }
     Box(modifier) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),

@@ -69,7 +69,7 @@ class VideoOffer(discovery: Proto) {
     }
 
     companion object {
-        val SUPPORTED_KEYS = setOf(3, 4, 5, 6, 19, 20, 21, 22, 23, 66, 84, 85, 87, 88, 126, 127, 219, 231, 65536, 65541)
+        val SUPPORTED_KEYS = setOf(3, 4, 5, 6, 19, 20, 21, 22, 23, 66, 79, 84, 85, 87, 88, 126, 127, 219, 231, 65536, 65541)
     }
 }
 

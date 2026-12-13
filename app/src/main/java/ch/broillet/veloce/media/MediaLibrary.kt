@@ -353,16 +353,6 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
         return dispatch(Player.COMMAND_SEEK_TO_MEDIA_ITEM) { it.seekToDefaultPosition(item.id.toInt()) }
     }
 
-    fun toggleShuffle(): Boolean = dispatch(Player.COMMAND_SET_SHUFFLE_MODE) { it.shuffleModeEnabled = !it.shuffleModeEnabled }
-
-    fun cycleRepeat(): Boolean = dispatch(Player.COMMAND_SET_REPEAT_MODE) {
-        it.repeatMode = when (it.repeatMode) {
-            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-            else -> Player.REPEAT_MODE_OFF
-        }
-    }
-
     fun seekTo(positionMs: Long): Boolean {
         if (positionMs < 0) return false
         return dispatch(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) { client ->
@@ -395,9 +385,7 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
         supportsSearch = client.isSessionCommandAvailable(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH) &&
             client.isSessionCommandAvailable(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT)
         val metadata = client.mediaMetadata
-        val shuffle = client.shuffleModeEnabled.takeIf { client.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE) }
-        val repeat = client.repeatMode.takeIf { client.isCommandAvailable(Player.COMMAND_SET_REPEAT_MODE) }
-        legacy?.snapshot()?.takeIf { it.title != null }?.let { nowPlaying = it.copy(shuffle = shuffle, repeat = repeat); return }
+        legacy?.snapshot()?.takeIf { it.title != null }?.let { nowPlaying = it; return }
         val queue = if (client.isCommandAvailable(Player.COMMAND_GET_TIMELINE)) {
             val window = Timeline.Window()
             val timeline = client.currentTimeline
@@ -423,7 +411,6 @@ class MediaLibrary(context: Context, val app: CarApp, private val log: (String) 
             positionMs = client.currentPosition, durationMs = client.duration.takeIf { it > 0 } ?: 0,
             updatedAtMs = SystemClock.elapsedRealtime(), advancing = client.isPlaying, mediaId = client.currentMediaItem?.mediaId,
             album = metadata.albumTitle?.toString(), queue = queue, currentQueueId = client.currentMediaItemIndex.toLong(),
-            shuffle = shuffle, repeat = repeat,
             chapter = metadata.trackNumber?.takeIf { metadata.mediaType == MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER && it > 0 })
     }
 

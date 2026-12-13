@@ -34,6 +34,9 @@ reverse-engineered references describe the projection wire protocol.
     A supported cluster map has a separate AndroidX cluster session and map surface.
 - Android Telecom owns cellular calls and call audio. Veloce's optional default
   dialer receives in-call state independently of the system call-screening role.
+- `CarCalls` presents Telecom calls, call notifications and their controls, and
+  carrier fallback state. Each car display leases SIM monitoring when needed;
+  the last display to close stops the callbacks. See [Call support](CALLS.md).
 - Playback capture belongs to the connection, not the visible app. Cleanup restores
   acquired media mute and optional screen-share settings, with process-restart recovery.
 

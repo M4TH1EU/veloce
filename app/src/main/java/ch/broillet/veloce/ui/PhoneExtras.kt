@@ -33,20 +33,18 @@ internal fun OverviewSettings(model: HomeModel) {
     val app = context.applicationContext as VeloceApplication
     val city by app.weather.city.collectAsStateWithLifecycle()
     val settings = LocalAppSettings.current
-    var weather by remember { mutableStateOf(false) }
+    var weather by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         model.settings.update { it.copy(showCalendar = allowed) }
     }
-    PhonePanel {
-        SettingsRow(stringResource(R.string.weather), city?.label ?: stringResource(R.string.weather_choose_city), CarSymbol.Info,
-            onClick = { weather = true })
-        PanelDivider()
-        SettingsToggle(stringResource(R.string.calendar_today), stringResource(R.string.calendar_detail), settings.showCalendar, { enabled ->
-            if (enabled && context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-                permission.launch(Manifest.permission.READ_CALENDAR)
-            } else model.settings.update { it.copy(showCalendar = enabled) }
-        })
-    }
+    SettingsRow(stringResource(R.string.weather), city?.label ?: stringResource(R.string.weather_choose_city),
+        onClick = { weather = true })
+    PanelDivider()
+    SettingsToggle(stringResource(R.string.calendar_today), stringResource(R.string.calendar_detail), settings.showCalendar, { enabled ->
+        if (enabled && context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            permission.launch(Manifest.permission.READ_CALENDAR)
+        } else model.settings.update { it.copy(showCalendar = enabled) }
+    })
     if (weather) CityPicker(app.weather) { weather = false }
 }
 

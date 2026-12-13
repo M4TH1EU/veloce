@@ -30,7 +30,7 @@ class DialerActivity : ComponentActivity() {
             }
             VeloceTheme(settings) {
                 Box(Modifier.fillMaxSize().cabinBackground().safeDrawingPadding().padding(20.dp)) {
-                    CallPanel(app.calls, Modifier.fillMaxSize(), phone = true, initialNumber = number)
+                    CallPanel(app.calls, Modifier.fillMaxSize(), initialNumber = number, permissionsChanged = app.carCalls::refreshPermissions)
                 }
             }
         }
@@ -39,6 +39,11 @@ class DialerActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         number = intent.dialNumber()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as VeloceApplication).carCalls.refreshPermissions()
     }
 
     private fun Intent.dialNumber() = data?.takeIf { action == Intent.ACTION_DIAL && it.scheme == "tel" }

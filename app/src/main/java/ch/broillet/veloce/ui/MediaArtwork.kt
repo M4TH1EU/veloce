@@ -127,7 +127,7 @@ internal fun AlbumBackdrop(bitmap: Bitmap?, modifier: Modifier = Modifier, radiu
 }
 
 @Composable
-internal fun MediaActionIcon(action: MediaAction, modifier: Modifier) {
+internal fun MediaActionIcon(action: MediaAction, modifier: Modifier, fallback: @Composable () -> Unit) {
     val context = LocalContext.current
     val bitmap by produceState<Bitmap?>(null, action.iconPackage, action.iconResource, action.iconUri) {
         value = withContext(Dispatchers.IO) {
@@ -143,5 +143,5 @@ internal fun MediaActionIcon(action: MediaAction, modifier: Modifier) {
     val art = bitmap
     val tint = MaterialTheme.colorScheme.primary.copy(alpha = if (action.enabled) 1f else .3f)
     if (art != null) Image(art.asImageBitmap(), null, modifier, colorFilter = ColorFilter.tint(tint))
-    else CarGlyph(CarSymbol.Action, modifier, tint)
+    else fallback()
 }

@@ -4,9 +4,7 @@ import android.view.KeyEvent
 import ch.broillet.veloce.protocol.Proto
 
 class CarButtons(private val media: (Int) -> Unit, private val assistant: () -> Unit,
-    private val call: ((Int) -> Unit)?, private val rotary: ((Int) -> Boolean)?) {
-    constructor(media: (Int) -> Unit, assistant: () -> Unit) : this(media, assistant, null, null)
-
+    private val call: ((Int) -> Unit)? = null, private val rotary: ((Int) -> Boolean)? = null) {
     private val pressed = mutableSetOf<Int>()
 
     fun key(code: Int, down: Boolean): Boolean {
@@ -36,6 +34,6 @@ class CarButtons(private val media: (Int) -> Unit, private val assistant: () -> 
     companion object {
         val MEDIA_KEYS = setOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE,
             KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-        private val PHONE_KEYS = setOf(KeyEvent.KEYCODE_CALL, KeyEvent.KEYCODE_ENDCALL)
+        private val PHONE_KEYS = setOf(KeyEvent.KEYCODE_CALL, KeyEvent.KEYCODE_ENDCALL, KeyEvent.KEYCODE_HEADSETHOOK)
     }
 }

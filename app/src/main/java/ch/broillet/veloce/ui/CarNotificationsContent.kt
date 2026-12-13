@@ -5,6 +5,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
@@ -81,7 +86,10 @@ private fun CarNotificationCard(notice: CarNotice, hide: () -> Unit, reply: () -
 fun CarNotificationBanner(notifications: CarNotifications, open: () -> Unit, modifier: Modifier = Modifier) {
     val alert by notifications.alert.collectAsStateWithLifecycle()
     val current = alert ?: return
-    if (current.notice.kind !in LocalAppSettings.current.noticeKinds) return
+    if (current.notice.kind !in LocalAppSettings.current.noticeKinds) {
+        LaunchedEffect(current.sequence) { notifications.dismissAlert(current.sequence) }
+        return
+    }
     var remaining by remember(current.sequence) { mutableLongStateOf(7_000 - (SystemClock.elapsedRealtime() - current.createdAt)) }
     LaunchedEffect(current.sequence) {
         while (remaining > 0) {
@@ -91,21 +99,26 @@ fun CarNotificationBanner(notifications: CarNotifications, open: () -> Unit, mod
         notifications.dismissAlert(current.sequence)
     }
     if (remaining <= 0) return
-    GlassSurface(onClick = { notifications.dismissAlert(current.sequence); open() },
-        modifier = modifier.widthIn(max = 600.dp).fillMaxWidth(), selected = true, opacity = 1f) {
-        Column {
-          Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            PackageIcon(current.notice.packageName, Modifier.size(48.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(current.notice.app, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.primary)
-                Text(current.notice.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(current.notice.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    AnimatedContent(current, modifier = modifier.widthIn(max = 600.dp).fillMaxWidth(),
+        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) },
+        contentKey = { it.sequence }, label = "Notification banner") { shown ->
+        GlassSurface(onClick = { notifications.dismissAlert(shown.sequence); open() },
+            modifier = Modifier.fillMaxWidth(), selected = true, opacity = 1f) {
+            Column {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    PackageIcon(shown.notice.packageName, Modifier.size(48.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(shown.notice.app, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.primary)
+                        Text(shown.notice.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(shown.notice.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    GlassIconButton(CarSymbol.Close, stringResource(R.string.hide_notification), { notifications.dismissAlert(shown.sequence) },
+                        size = 48.dp, iconSize = 24.dp, opacity = 0f)
+                }
+                LinearProgressIndicator(progress = { if (shown.sequence == current.sequence) (remaining / 7_000f).coerceIn(0f, 1f) else 0f },
+                    modifier = Modifier.fillMaxWidth())
             }
-            GlassIconButton(CarSymbol.Close, stringResource(R.string.hide_notification), { notifications.dismissAlert(current.sequence) },
-                size = 48.dp, iconSize = 24.dp, opacity = 0f)
-          }
-          LinearProgressIndicator(progress = { (remaining / 7_000f).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         }
     }
 }

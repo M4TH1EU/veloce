@@ -61,6 +61,17 @@ class CarAppHost(
     private val clusterDisplay: Boolean = false,
 ) : Closeable {
     private val context = displayContext.applicationContext
+    private var imageResources: Pair<Configuration, Context>? = null
+
+    @Synchronized
+    internal fun imageContext(configuration: Configuration, dark: Boolean): Context {
+        val themed = Configuration(configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        }
+        imageResources?.takeIf { it.first == themed }?.let { return it.second }
+        return carImageContext(context, app.component.packageName, themed).also { imageResources = themed to it }
+    }
     private val configuration = Configuration(displayContext.resources.configuration).apply {
         uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
     }
@@ -327,6 +338,12 @@ class CarAppHost(
     fun mediaAction(id: String): Boolean = mediaCommand { controller ->
         val action = controller.playbackState?.customActions?.firstOrNull { it.action == id } ?: return false
         controller.transportControls.sendCustomAction(id, action.extras)
+    }
+
+    fun mediaSpeed(speed: Float): Boolean = mediaCommand {
+        if (!speed.isFinite() || speed !in .25f..3f ||
+            templatedTrack?.supports(android.media.session.PlaybackState.ACTION_SET_PLAYBACK_SPEED) != true) return false
+        it.transportControls.setPlaybackSpeed(speed)
     }
 
     fun mediaJumpTo(item: QueueTrack): Boolean = mediaCommand { if (!skipToQueueItem(it, item)) return false }

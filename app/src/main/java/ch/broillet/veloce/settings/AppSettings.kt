@@ -77,7 +77,7 @@ class SettingsStore(context: Context) {
         ),
         carTheme = read("car_theme", ThemeMode.SYSTEM),
         vehicleGps = preferences.getBoolean("vehicle_gps", false),
-        autoplay = preferences.getBoolean("autoplay", false),
+        autoplay = preferences.getBoolean("autoplay", preferences.getBoolean("auto_play", false)),
         phoneNavigation = preferences.getBoolean("phone_navigation", false),
         noticeKinds = preferences.getStringSet("notice_kinds", null)?.let { names ->
             NoticeKind.entries.filterTo(mutableSetOf()) { it.name in names }

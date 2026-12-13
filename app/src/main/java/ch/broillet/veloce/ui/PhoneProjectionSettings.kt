@@ -14,10 +14,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.broillet.veloce.HomeModel
@@ -25,7 +28,6 @@ import ch.broillet.veloce.R
 import ch.broillet.veloce.projection.CarDisplaySettings
 import ch.broillet.veloce.projection.ScreenFit
 import ch.broillet.veloce.protocol.VideoPreference
-import ch.broillet.veloce.settings.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.security.cert.X509Certificate
@@ -134,7 +136,7 @@ internal fun CarDisplayDialog(original: CarDisplaySettings, dismiss: () -> Unit,
     val fields = rememberSaveable { mutableStateOf(ArrayList(values.map { if (it == 0) "" else it.toString() })) }
     val parsed = fields.value.map { if (it.isEmpty()) 0 else it.toIntOrNull() ?: -1 }
     val valid = parsed.indices.all { parsed[it] == 0 || parsed[it] in ranges[it] }
-    AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.car_display)) },
+    AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(R.string.display_overrides)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.display_reconnect))
@@ -174,7 +176,11 @@ internal fun CarDisplayDialog(original: CarDisplaySettings, dismiss: () -> Unit,
 internal fun <T> OptionMenu(title: String, choices: List<T>, selected: T, label: (T) -> Int, select: (T) -> Unit, enabled: Boolean = true) {
     var open by remember { mutableStateOf(false) }
     Box {
-        SettingsRow(title, stringResource(label(selected)), onClick = { open = true }, enabled = enabled)
+        SettingsRow(title, stringResource(label(selected)), onClick = { open = true }, enabled = enabled) {
+            val rotation = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 90f else -90f
+            CarGlyph(CarSymbol.ChevronRight, Modifier.size(20.dp).rotate(rotation),
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else .5f))
+        }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             choices.forEach { value ->
                 DropdownMenuItem(text = { Text(stringResource(label(value))) }, onClick = { open = false; select(value) },
@@ -185,15 +191,12 @@ internal fun <T> OptionMenu(title: String, choices: List<T>, selected: T, label:
 }
 
 @Composable
-internal fun CarDataOptions(model: HomeModel) {
+internal fun VehicleGpsSetting(model: HomeModel) {
     val settings = LocalAppSettings.current
     val context = LocalContext.current
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         model.settings.update { settings -> settings.copy(vehicleGps = it[Manifest.permission.ACCESS_FINE_LOCATION] == true) }
     }
-    OptionMenu(stringResource(R.string.car_theme), ThemeMode.entries, settings.carTheme, ThemeMode::carLabel,
-        { mode -> model.settings.update { it.copy(carTheme = mode) } })
-    PanelDivider()
     SettingsToggle(stringResource(R.string.vehicle_gps), stringResource(R.string.vehicle_gps_detail), settings.vehicleGps, { enabled ->
         if (enabled && context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))

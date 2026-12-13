@@ -1,7 +1,11 @@
 package ch.broillet.veloce.ui
 
+import android.media.session.PlaybackState
+import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -23,10 +27,14 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.core.graphics.createBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import ch.broillet.veloce.R
 import ch.broillet.veloce.VeloceApplication
@@ -40,13 +48,18 @@ import ch.broillet.veloce.hosting.HostedToolbarActions
 import ch.broillet.veloce.hosting.MapScene
 import ch.broillet.veloce.hosting.MapSurface
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import androidx.car.app.model.SearchTemplate
+import androidx.car.app.media.model.MediaPlaybackTemplate
 import ch.broillet.veloce.media.ActiveMedia
+import ch.broillet.veloce.calls.CarCalls
+import ch.broillet.veloce.calls.CallPhase
 import ch.broillet.veloce.media.NowPlaying
 import ch.broillet.veloce.media.MediaLibrary
 import ch.broillet.veloce.projection.ScreenSpec
@@ -60,7 +73,7 @@ import ch.broillet.veloce.protocol.ClusterTurn
 import ch.broillet.veloce.settings.ThemeMode
 
 internal enum class CarTool(val title: Int, val icon: CarSymbol) {
-    CALLS(R.string.calls, CarSymbol.Phone), PLACES(R.string.saved_places, CarSymbol.Navigation),
+    PLACES(R.string.saved_places, CarSymbol.Navigation),
     VEHICLE(R.string.vehicle_data, CarSymbol.Car), TODAY(R.string.day_overview, CarSymbol.Info),
     SETTINGS(R.string.settings, CarSymbol.Settings), ALL_APPS(R.string.all_apps, CarSymbol.Library)
 }
@@ -75,9 +88,13 @@ class CarNavigation(val realCar: Boolean = false, val localHome: Boolean = false
     var player by mutableStateOf(false)
     var projected by mutableStateOf(true)
     var notificationsOpen by mutableStateOf(false)
+    var phoneOpen by mutableStateOf(false)
     var lyrics by mutableStateOf(false)
     var dashboard by mutableStateOf(false)
+    var queue by mutableStateOf(false)
+    var playerOptions by mutableStateOf(false)
     var appBack: (() -> Unit)? = null
+    var phoneBack: (() -> Unit)? = null
     var dismissKeyboard: (() -> Unit)? = null
     var mediaKey: ((Int) -> Unit)? = null
     var rotary: ((Int) -> Boolean)? = null
@@ -86,14 +103,33 @@ class CarNavigation(val realCar: Boolean = false, val localHome: Boolean = false
         selected = null
         player = false
         notificationsOpen = false
+        phoneOpen = false
         lyrics = false
         dashboard = false
         tool = null
         queue = false
+        playerOptions = false
+    }
+    fun phone() {
+        dismissKeyboard?.invoke()
+        notificationsOpen = false
+        phoneOpen = true
+    }
+    internal fun callKey(code: Int, calls: CarCalls, media: (Int) -> Unit) {
+        if (calls.key(code)) return
+        when (code) {
+            KeyEvent.KEYCODE_CALL -> if (projected) phone()
+            KeyEvent.KEYCODE_HEADSETHOOK -> {
+                if (calls.calls.value.isEmpty()) media(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                else if (projected) phone()
+            }
+        }
     }
     fun back(exit: () -> Unit) {
         dismissKeyboard?.let { it(); return }
+        if (playerOptions) { playerOptions = false; return }
         if (notificationsOpen) { notificationsOpen = false; return }
+        if (phoneOpen) { phoneBack?.invoke() ?: run { phoneOpen = false }; return }
         if (tool != null) { tool = null; return }
         if (dashboard) { dashboard = false; return }
         if (lyrics) { lyrics = false; return }
@@ -102,7 +138,6 @@ class CarNavigation(val realCar: Boolean = false, val localHome: Boolean = false
         val hostedBack = appBack
         if (selected != null && hostedBack != null) hostedBack() else if (selected != null) home() else exit()
     }
-    var queue by mutableStateOf(false)
 }
 
 @Composable
@@ -129,7 +164,13 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     val allNotices by notifications.notices.collectAsStateWithLifecycle()
     val notices = allNotices.filter { it.kind in LocalAppSettings.current.noticeKinds }
     val phoneNavigation by notifications.navigation.collectAsStateWithLifecycle()
-    val activeCalls by app.calls.active.collectAsStateWithLifecycle()
+    val calls = app.carCalls
+    val currentCalls by calls.calls.collectAsStateWithLifecycle()
+    val callError by calls.error.collectAsStateWithLifecycle()
+    DisposableEffect(calls) {
+        val observer = calls.observe()
+        onDispose { observer.close() }
+    }
     val density = LocalDensity.current
     val displayWidth = with(density) { ((spec.width - spec.insets.left - spec.insets.right) * spec.aspectScale).toDp() }
     val displayHeight = with(density) { ((spec.height - spec.insets.top - spec.insets.bottom) * spec.logicalHeightScale).toDp() }
@@ -144,8 +185,10 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     LaunchedEffect(host, configuration, dark) { host?.updateConfiguration(configuration, dark) }
     val selectedHost = host?.takeIf { navigation.dashboard || selected?.component == it.app.component }
     val library = workspace.library?.takeUnless { selected?.sessionOnly == true }
-    val playerVisible = navigation.player && !navigation.notificationsOpen && !navigation.dashboard
-    val appVisible = (!navigation.player || navigation.dashboard) && !navigation.notificationsOpen && navigation.tool == null
+    val phoneVisible = navigation.phoneOpen && !navigation.notificationsOpen
+    val compactCall = currentCalls.firstOrNull()?.takeUnless { phoneVisible }
+    val playerVisible = navigation.player && !navigation.notificationsOpen && !navigation.phoneOpen && !navigation.dashboard && navigation.tool == null
+    val appVisible = (!navigation.player || navigation.dashboard) && !navigation.notificationsOpen && !navigation.phoneOpen && navigation.tool == null
     val active by media.nowPlaying.collectAsStateWithLifecycle()
     val tracks by media.tracks.collectAsStateWithLifecycle()
     val currentTrack = active?.takeIf { it.playing } ?: library?.nowPlaying?.takeIf { it.playing } ?: active ?: library?.nowPlaying
@@ -158,18 +201,38 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     val libraryPlayer = library?.takeIf { playerTrack != null && playerTrack === it.nowPlaying }
     var choosingApp by remember { mutableStateOf<AppKind?>(null) }
     var choosingDashboard by remember { mutableStateOf(false) }
-    val queueOpen = navigation.queue
-    LaunchedEffect(playerTrack?.packageName, playerVisible) { if (!playerVisible) navigation.queue = false }
+    var openedForCall by remember { mutableStateOf(false) }
+    var openedIncoming by remember { mutableStateOf<String?>(null) }
+    var returnAfterCall by remember { mutableStateOf(false) }
+    val incoming = currentCalls.firstOrNull { it.phase == CallPhase.RINGING }?.key
+    LaunchedEffect(currentCalls.isNotEmpty(), incoming, navigation.projected) {
+        if (currentCalls.isEmpty()) {
+            if (returnAfterCall) navigation.phoneOpen = false
+            openedForCall = false
+            openedIncoming = null
+            returnAfterCall = false
+        } else if (navigation.projected && (!openedForCall || incoming != null && incoming != openedIncoming)) {
+            if (!navigation.phoneOpen) returnAfterCall = true
+            openedForCall = true
+            openedIncoming = incoming
+            choosingApp = null
+            navigation.phone()
+        }
+    }
     val maps = remember(apps) { apps.filter { it.kind == AppKind.MAP } }
     val audioApps = remember(apps) { apps.filter { it.kind == AppKind.AUDIO || it.kind == AppKind.TEMPLATED_MEDIA } }
     val mapSource = maps.firstOrNull { it.component == host?.app?.component } ?: maps.singleOrNull()
     val audioSource = library?.app?.takeIf { it in audioApps && it.component.packageName == currentTrack?.packageName }
         ?: audioApps.firstOrNull { it.component.packageName == currentTrack?.packageName } ?: audioApps.singleOrNull()
     val openMap: () -> Unit = {
+        navigation.phoneOpen = false
         choosingDashboard = false
         if (mapSource != null) workspace.open(mapSource) else choosingApp = AppKind.MAP
     }
     val openPlayer: () -> Unit = {
+        navigation.phoneOpen = false
+        navigation.tool = null
+        navigation.notificationsOpen = false
         if (selected?.kind != AppKind.MAP) {
             if (library != null && library.app in audioApps && library.app.component.packageName == currentTrack?.packageName) workspace.open(library.app)
             else navigation.home()
@@ -178,10 +241,13 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
         navigation.dashboard = false
     }
     val openAudio: () -> Unit = {
+        navigation.phoneOpen = false
         choosingDashboard = false
         if (audioSource != null) workspace.open(audioSource) else choosingApp = AppKind.AUDIO
     }
     val toggleDashboard: () -> Unit = {
+        navigation.phoneOpen = false
+        navigation.tool = null
         if (navigation.dashboard && !navigation.notificationsOpen) workspace.setSplitLayout(false)
         else {
             val map = maps.firstOrNull { it.component == host?.app?.component } ?: maps.singleOrNull()
@@ -194,7 +260,8 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     }
     val miniLibrary = library?.takeIf { currentTrack != null && currentTrack === it.nowPlaying }
     val miniControl: (Long) -> Boolean = { action -> miniLibrary?.control(action) ?: media.control(action, currentTrack?.packageName) }
-    LaunchedEffect(host, selected, navigation.player, navigation.dashboard, navigation.projected, navigation.notificationsOpen, navigation.tool) { workspace.updateVisibility() }
+    LaunchedEffect(host, selected, navigation.player, navigation.dashboard, navigation.projected, navigation.notificationsOpen,
+        navigation.phoneOpen, navigation.tool) { workspace.updateVisibility() }
     LaunchedEffect(navigation) {
         snapshotFlow { "${navigation.selected?.label ?: "Home"} · player=${navigation.player}, lyrics=${navigation.lyrics}, dashboard=${navigation.dashboard}, notifications=${navigation.notificationsOpen}" }
             .collect { app.connections.log("Car screen: $it") }
@@ -222,87 +289,150 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
     val wallpaper by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, wallpaperVersion) {
         value = if (wallpaperVersion == 0L) null else withContext(Dispatchers.IO) { app.wallpaper.read()?.asImageBitmap() }
     }
-    val titlePackage = if (navigation.player) playerTrack?.packageName else selected?.component?.packageName
+    val titlePackage = if (phoneVisible) null else if (playerVisible) playerTrack?.packageName else selected?.component?.packageName
     val notice = selectedHost?.notice?.takeIf { appVisible }
     val browser = library?.takeIf { selected?.kind == AppKind.AUDIO && selected.component == it.app.component && appVisible && !navigation.dashboard }
     val hostedPage = selectedHost?.takeIf { appVisible && !mapVisible }
-    val searchInToolbar = browser?.supportsSearch == true || hostedPage?.template is SearchTemplate
+    val hostedPlayer = hostedPage?.takeIf { it.showRegisteredPlayback || it.template is MediaPlaybackTemplate }
+    val optionsTrack = if (playerVisible) playerTrack else hostedPlayer?.templatedTrack
+    val queueTrack = optionsTrack?.takeIf { it.hasUpcomingTracks }
+    val queueOpen = navigation.queue && queueTrack != null
+    val playerLibrary = libraryPlayer?.app?.takeIf { playerVisible && it in audioApps }
+    LaunchedEffect(playerVisible, hostedPlayer, optionsTrack?.packageName) {
+        navigation.queue = false
+        navigation.playerOptions = false
+    }
+    LaunchedEffect(queueTrack == null) { if (queueTrack == null) navigation.queue = false }
+    val hostedSearch = hostedPage?.template is SearchTemplate
+    val searchInToolbar = browser?.supportsSearch == true || hostedSearch
     var mediaQuery by remember(library) { mutableStateOf("") }
-    val browserState = rememberSaveableStateHolder()
+    val pageState = rememberSaveableStateHolder()
     val browsePaging = browser?.page?.let { (it.folder?.page ?: 0) > 0 || it.more } == true
     val lyricsVisible = playerVisible && navigation.lyrics
+    val adjustableSpeed = optionsTrack?.supports(PlaybackState.ACTION_SET_PLAYBACK_SPEED) == true
+    val showPlayerOptions = !lyricsVisible && !queueOpen && (queueTrack != null || playerLibrary != null || adjustableSpeed)
+    LaunchedEffect(showPlayerOptions) { if (!showPlayerOptions) navigation.playerOptions = false }
     var appPageCount by remember { mutableIntStateOf(1) }
     val appPager = rememberPagerState { appPageCount }
-    AlbumSceneTheme(album.takeUnless { mapBackdrop }, denseChrome) {
-        Box(Modifier.fillMaxSize().cabinBackground()) {
-            if (dark && !mapBackdrop && LocalAppSettings.current.artworkBackground && album != null) {
-                if (wallpaper == null || playerVisible) AlbumBackdrop(album, Modifier.fillMaxSize(),
-                    radius = if (playerVisible) 48.dp else 80.dp, subdued = !playerVisible)
-            }
-            if (!mapBackdrop && (!dark || !playerVisible || album == null || !LocalAppSettings.current.artworkBackground)) wallpaper?.let {
-                Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-                Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.background.copy(alpha = .73f)))
-            }
+    AlbumSceneTheme(album, denseChrome, applyArtwork = !mapBackdrop && !phoneVisible) {
+        CarGlassScene { glass ->
             BoxWithConstraints(Modifier.fillMaxSize().padding(safeArea)) {
                 val splitVisible = canSplit && navigation.dashboard && mapVisible
                 val mediaWidth = ((maxWidth - 112.dp) * appearance.sidePlayerSize.fraction).coerceIn(252.dp, 460.dp)
                 val leftPlayer = appearance.sidePlayerLeft
-                val showPill = !playerVisible && currentTrack != null && !splitVisible
-                val mapFrame = if (splitVisible) Modifier.fillMaxSize()
+                val side = if (leftPlayer) -1f else 1f
+                val expandMap: () -> Unit = {
+                    selectedHost?.let { workspace.open(it.app); workspace.setSplitLayout(false) }
+                }
+                val expandPlayer = if (currentTrack != null) openPlayer else openAudio
+                var drag by remember(splitVisible, leftPlayer) { mutableFloatStateOf(0f) }
+                val dragLimit = with(density) { 96.dp.toPx() }
+                val threshold = with(density) { 64.dp.toPx() }
+                val motion by animateFloatAsState(drag, spring(1f, 850f), label = "Split expansion")
+                val swipe = Modifier.splitViewSwipe(splitVisible, { drag = (drag + it * side).coerceIn(-dragLimit, dragLimit) }) { released ->
+                    val distance = drag
+                    drag = 0f
+                    if (released && distance >= threshold) expandMap()
+                    if (released && distance <= -threshold) expandPlayer()
+                }
+                val mapWidthPx = with(density) { (maxWidth - mediaWidth - 104.dp).coerceAtLeast(1.dp).toPx() }
+                val mediaWidthPx = with(density) { mediaWidth.toPx() }
+                val pillTrack = currentTrack?.takeUnless {
+                    playerVisible || hostedPlayer != null || phoneVisible || splitVisible || (hostedSearch && maxHeight <= 420.dp)
+                }
+                val bottomOverlay = if (compactCall != null || pillTrack != null) 80.dp else 0.dp
+                val mapBounds = if (splitVisible) Modifier.fillMaxSize()
                     .padding(start = if (leftPlayer) 96.dp + mediaWidth else 88.dp, top = 8.dp,
                         end = if (leftPlayer) 8.dp else mediaWidth + 16.dp, bottom = 8.dp)
-                    .clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surface)
-                    else Modifier.fillMaxSize().clipToBounds()
-                Box(mapFrame) {
-                    if (mapBackdrop) {
-                        key(selectedHost) {
-                            MapSurface(selectedHost, Modifier.fillMaxSize(), mapScene.visibleInsets, mapScene.stableInsets,
-                                onPanStart = { mapScene.panStart() }, onPanEnd = { mapScene.panEnd() }, blurred = !mapVisible,
-                                interactive = mapVisible && !splitVisible)
-                            if (!mapVisible) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .42f)))
+                    else Modifier.fillMaxSize()
+                val mapFrame = if (splitVisible) Modifier.graphicsLayer {
+                    transformOrigin = TransformOrigin(if (leftPlayer) 1f else 0f, .5f)
+                    scaleX = 1f + motion.coerceAtLeast(0f) / mapWidthPx
+                    translationX = side * motion.coerceAtMost(0f) * .18f
+                    alpha = 1f + motion.coerceAtMost(0f) / dragLimit * .35f
+                }.clip(CarPanelShape) else Modifier.clipToBounds()
+                Box(Modifier.matchParentSize().glassSource(glass).cabinBackground()) {
+                    val showArtwork = dark && !mapBackdrop && !phoneVisible && appearance.artworkBackground && album != null
+                    if (showArtwork && (wallpaper == null || playerVisible)) AlbumBackdrop(album, Modifier.fillMaxSize(),
+                        radius = if (playerVisible) 48.dp else 80.dp, subdued = !playerVisible)
+                    if (!mapBackdrop && (!playerVisible || !showArtwork)) wallpaper?.let {
+                        Image(it, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                        Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.background.copy(alpha = .73f)))
+                    }
+                    if (mapBackdrop) key(selectedHost) {
+                        Box(mapBounds.then(mapFrame).background(MaterialTheme.colorScheme.surface)) {
+                            MapSurface(checkNotNull(selectedHost), Modifier.fillMaxSize(), mapScene.visibleInsets, mapScene.stableInsets,
+                                onPanStart = { mapScene.panStart() }, onPanEnd = { mapScene.panEnd() },
+                                blurred = !mapVisible, interactive = mapVisible && !splitVisible)
+                            if (!mapVisible) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .42f)))
                         }
                     }
+                }
+                Box(mapBounds.then(swipe).then(mapFrame)) {
                     if (splitVisible) {
                         val label = stringResource(R.string.fullscreen_map)
                         Box(Modifier.matchParentSize().semantics { contentDescription = label }
-                            .clickable(role = Role.Button, onClickLabel = label) { workspace.open(selectedHost.app); workspace.setSplitLayout(false) })
+                            .clickable(role = Role.Button, onClickLabel = label, onClick = expandMap))
                     }
                     if (mapVisible) key(selectedHost) {
                         CarAppContent(selectedHost, navigation::home, Modifier.fillMaxSize(),
                             mapInsets = if (splitVisible) PaddingValues(12.dp) else PaddingValues(start = 96.dp, top = 12.dp, end = 12.dp, bottom = 8.dp),
-                            bottomOverlay = if (showPill) 72.dp else 0.dp,
+                            bottomOverlay = bottomOverlay,
                             mapScene = mapScene.takeIf { mapBackdrop }, mapOverview = splitVisible)
                     }
                 }
-                if (splitVisible) CompactMediaPlayer(currentTrack, if (currentTrack != null) openPlayer else openAudio, openAudio, miniControl,
+                if (splitVisible) CompactMediaPlayer(currentTrack, expandPlayer, openAudio, miniControl,
                     Modifier.align(if (leftPlayer) Alignment.CenterStart else Alignment.CenterEnd)
-                        .padding(start = if (leftPlayer) 84.dp else 0.dp, end = if (leftPlayer) 0.dp else 8.dp, top = 8.dp, bottom = 8.dp)
-                        .width(mediaWidth).fillMaxHeight())
-                val pageEntrance = Modifier.carEntrance(listOf(navigation.notificationsOpen, navigation.player, selected?.component))
+                        .padding(start = if (leftPlayer) 84.dp else 0.dp, end = if (leftPlayer) 0.dp else 8.dp,
+                            top = 8.dp, bottom = 8.dp + bottomOverlay)
+                        .width(mediaWidth).fillMaxHeight().then(swipe).graphicsLayer {
+                            transformOrigin = TransformOrigin(if (leftPlayer) 0f else 1f, .5f)
+                            scaleX = 1f - motion.coerceAtMost(0f) / mediaWidthPx
+                            translationX = side * motion.coerceAtLeast(0f) * .18f
+                            alpha = 1f - motion.coerceAtLeast(0f) / dragLimit * .35f
+                        }, artwork = album)
+                if (splitVisible) {
+                    val label = stringResource(R.string.split_view_handle)
+                    val mapLabel = stringResource(R.string.fullscreen_map)
+                    val playerLabel = stringResource(R.string.open_player)
+                    Box(Modifier.align(if (leftPlayer) Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(start = if (leftPlayer) mediaWidth + 76.dp else 0.dp, end = if (leftPlayer) 0.dp else mediaWidth)
+                        .width(24.dp).fillMaxHeight().then(swipe).semantics {
+                            contentDescription = label
+                            customActions = listOf(CustomAccessibilityAction(mapLabel) { expandMap(); true },
+                                CustomAccessibilityAction(playerLabel) { expandPlayer(); true })
+                        }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.width(4.dp).height(56.dp).graphicsLayer { translationX = motion * side }
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = .35f), CircleShape))
+                    }
+                }
+                val pageEntrance = Modifier.carEntrance(listOf(navigation.notificationsOpen, navigation.phoneOpen, navigation.player,
+                    navigation.tool, selected?.component))
                 Column(Modifier.fillMaxSize().padding(start = 96.dp, top = 12.dp, end = 16.dp, bottom = 8.dp)
                     .then(if (mapVisible) Modifier else pageEntrance), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (!mapVisible) {
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                        val toolbarButtonSize = if (playerVisible || hostedPlayer != null || hostedSearch) 56.dp else 68.dp
+                        if (!phoneVisible) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (selected != null || navigation.player || navigation.notificationsOpen || navigation.tool != null) {
-                                GlassIconButton(CarSymbol.Back, stringResource(R.string.back), { navigation.back(exit) })
+                                GlassIconButton(CarSymbol.Back, stringResource(R.string.back), { navigation.back(exit) }, size = toolbarButtonSize)
                             }
                             if (titlePackage != null && !navigation.notificationsOpen && navigation.tool == null) PackageIcon(titlePackage, Modifier.size(32.dp))
-                            Column(if (searchInToolbar) Modifier.widthIn(max = 128.dp) else Modifier.weight(1f)) {
-                                if (playerVisible) Text(if (lyricsVisible) playerTrack?.artist.orEmpty() else stringResource(R.string.now_playing),
+                            if (!hostedSearch) Column(if (searchInToolbar) Modifier.widthIn(max = 128.dp) else Modifier.weight(1f)) {
+                                if (playerVisible && !queueOpen && playerTrack != null) Text(
+                                    if (lyricsVisible) playerTrack.artist.orEmpty() else stringResource(R.string.now_playing),
                                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(when {
                                     navigation.notificationsOpen -> stringResource(R.string.notifications)
                                     navigation.tool != null -> stringResource(checkNotNull(navigation.tool).title)
+                                    queueOpen -> stringResource(R.string.up_next)
                                     lyricsVisible -> playerTrack?.title ?: stringResource(R.string.lyrics)
                                     navigation.player -> apps.firstOrNull { it.component.packageName == playerTrack?.packageName }?.label
                                         ?: stringResource(R.string.now_playing)
                                     browser != null -> browser.page.folder?.title ?: browser.app.label
                                     selected?.kind == AppKind.MESSAGING -> selected.label
-                                    hostedPage != null -> hostedPage.template.pageTitle().ifBlank {
-                                        if (hostedPage.template is SearchTemplate) stringResource(R.string.search) else hostedPage.app.label
-                                    }
+                                    hostedPage != null -> hostedPage.template.pageTitle().ifBlank { hostedPage.app.label }
                                     else -> stringResource(R.string.your_apps)
                                 }, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -311,72 +441,83 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                                 CarSearchField(mediaQuery, { mediaQuery = it.take(200) }, stringResource(R.string.search), browser::search, Modifier.weight(1f))
                                 GlassIconButton(CarSymbol.Search, stringResource(R.string.search), search, enabled = mediaQuery.isNotBlank())
                             }
-                            if (hostedPage != null) HostedToolbarActions(hostedPage)
+                            if (hostedPage != null && !queueOpen) HostedToolbarActions(hostedPage)
                             if (notice != null) HostNotice(notice, host::dismissNotice, Modifier.widthIn(max = if (searchInToolbar) 208.dp else 280.dp))
                             if (navigation.notificationsOpen && notices.isNotEmpty()) Text(notices.size.toString(),
                                 style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
                             if (selected == null && !navigation.player && !navigation.notificationsOpen && navigation.tool == null) LauncherPageIndicator(appPager)
-                            if (playerVisible) {
-                                if (playerTrack?.queue?.isNotEmpty() == true) GlassIconButton(CarSymbol.Library, stringResource(R.string.up_next),
-                                    { navigation.lyrics = false; navigation.queue = !queueOpen }, selected = queueOpen)
-                                if (libraryPlayer != null && libraryPlayer.app in audioApps) GlassIconButton(CarSymbol.Library, stringResource(R.string.media_library),
-                                    { workspace.open(libraryPlayer.app) })
+                            if (playerVisible && !queueOpen && !playerTrack?.title.isNullOrBlank()) {
                                 GlassIconButton(if (lyricsVisible) CarSymbol.Close else CarSymbol.Lyrics,
                                     stringResource(if (lyricsVisible) R.string.close_lyrics else R.string.lyrics), {
-                                        navigation.queue = false; navigation.lyrics = !navigation.lyrics
+                                        navigation.lyrics = !navigation.lyrics
                                     },
-                                    selected = lyricsVisible, enabled = !playerTrack?.title.isNullOrBlank())
+                                    selected = lyricsVisible, size = toolbarButtonSize)
                             }
+                            if (showPlayerOptions) GlassIconButton(CarSymbol.More, stringResource(R.string.player_options),
+                                { navigation.playerOptions = true }, selected = navigation.playerOptions, size = toolbarButtonSize)
                         }
                         when {
                             navigation.notificationsOpen -> CarNotificationsContent(notifications, Modifier.fillMaxWidth().weight(1f))
-                            selected?.kind == AppKind.MESSAGING -> CarNotificationsContent(notifications, Modifier.fillMaxWidth().weight(1f),
-                                packageFilter = selected.component.packageName)
-                            navigation.tool != null -> CarTools(checkNotNull(navigation.tool), navigation, app, Modifier.fillMaxWidth().weight(1f), maps) { map, place ->
+                            phoneVisible -> pageState.SaveableStateProvider("phone") {
+                                CarPhoneContent(calls, navigation, Modifier.fillMaxWidth().weight(1f))
+                            }
+                             navigation.tool != null -> CarTools(checkNotNull(navigation.tool), navigation, app, Modifier.fillMaxWidth().weight(1f), maps) { map, place ->
                                 workspace.open(map)
                                 workspace.host?.navigate(place)
-                            }
+                             }
+                            selected?.kind == AppKind.MESSAGING && !playerVisible -> CarNotificationsContent(notifications,
+                                Modifier.fillMaxWidth().weight(1f), packageFilter = selected.component.packageName)
                             lyricsVisible -> LyricsContent(playerTrack, app.lyrics, control,
                                 { libraryPlayer?.seekTo(it) ?: media.seekTo(it, playerTrack?.packageName) }, Modifier.fillMaxWidth().weight(1f))
-                            navigation.player && queueOpen && playerTrack != null -> MediaQueue(playerTrack,
-                                libraryPlayer?.let { library -> { track -> library.jumpTo(track) } }
-                                    ?: { track -> media.jumpTo(track, playerTrack.packageName) }, Modifier.fillMaxWidth().weight(1f))
+                            queueOpen && queueTrack != null -> MediaQueue(queueTrack, { item ->
+                                val jumped = if (hostedPlayer != null) hostedPlayer.mediaJumpTo(item)
+                                    else libraryPlayer?.jumpTo(item) ?: media.jumpTo(item, queueTrack.packageName)
+                                if (jumped) navigation.queue = false
+                                jumped
+                            }, Modifier.fillMaxWidth().weight(1f))
                             navigation.player -> MediaPlayer(playerTrack, control, Modifier.fillMaxWidth().weight(1f),
                                 if (selected?.kind == AppKind.AUDIO || libraryPlayer != null) library?.playbackError else null,
-                                 customAction = { libraryPlayer?.customAction(it) ?: media.customAction(it, playerTrack?.packageName) },
-                                 setSpeed = { libraryPlayer?.setSpeed(it) ?: media.setSpeed(it, playerTrack?.packageName) }, bitmap = album,
-                                 seekTo = { libraryPlayer?.seekTo(it) ?: media.seekTo(it, playerTrack?.packageName) },
-                                 shuffle = libraryPlayer?.let { it::toggleShuffle }, repeat = libraryPlayer?.let { it::cycleRepeat })
+                                bitmap = album, seekTo = { libraryPlayer?.seekTo(it) ?: media.seekTo(it, playerTrack?.packageName) },
+                                customAction = { libraryPlayer?.customAction(it) ?: media.customAction(it, playerTrack?.packageName) })
                             browser != null -> {
                                 val folder = browser.page.folder
                                 val stateKey = "${browser.app.component.flattenToString()}/${Uri.encode(folder?.id.orEmpty())}/${folder?.page ?: 0}"
-                                browserState.SaveableStateProvider(stateKey) {
+                                pageState.SaveableStateProvider(stateKey) {
                                     MediaLibraryContent(browser, { navigation.player = true }, Modifier.fillMaxWidth().weight(1f))
                                 }
                             }
                             hostedPage != null -> key(hostedPage) {
                                 CarAppContent(hostedPage, navigation::home, Modifier.fillMaxWidth().weight(1f), headerInToolbar = true)
                             }
-                            else -> CarAppPages(apps, workspace::open, exit, appPager, { appPageCount = it }, Modifier.fillMaxWidth().weight(1f),
+                            else -> CarAppPages(apps, workspace::open, exit, navigation::phone, appPager, { appPageCount = it }, Modifier.fillMaxWidth().weight(1f),
                                 navigation.localHome) { tool ->
                                 navigation.home()
                                 navigation.tool = tool
                             }
                         }
                     } else Spacer(Modifier.weight(1f))
-                    if (!playerVisible && !splitVisible && (showPill || browsePaging)) MediaFooter(currentTrack.takeIf { showPill }, browser, openPlayer, miniControl,
-                        Modifier.align(Alignment.CenterHorizontally), if (denseChrome) .9f else .72f)
+                    if (compactCall != null || pillTrack != null || browsePaging) MediaFooter(browser, Modifier.align(Alignment.CenterHorizontally)) {
+                        val opacity = if (denseChrome) .9f else .72f
+                        when {
+                            compactCall != null -> CallPill(compactCall, calls, navigation::phone, Modifier.carEntrance(compactCall.key), opacity)
+                            pillTrack != null -> MiniPlayer(pillTrack, openPlayer, miniControl, Modifier.fillMaxWidth(), opacity)
+                            else -> Text(stringResource(R.string.media_page, (browser?.page?.folder?.page ?: 0) + 1),
+                                style = MaterialTheme.typography.titleMedium)
+                        }
+                    }
                 }
                 CarSidebar(navigation, notices.size, openMap, openAudio, denseChrome, Modifier
-                    .align(Alignment.CenterStart).padding(vertical = 8.dp).width(76.dp).fillMaxHeight(), splitVisible,
+                    .align(Alignment.CenterStart).padding(start = 8.dp, top = 8.dp, bottom = 8.dp).width(72.dp).fillMaxHeight(), splitVisible,
                     if (canSplit && maps.isNotEmpty()) toggleDashboard else null,
                     mapSource?.component?.packageName, audioSource?.component?.packageName)
-                if (navigation.projected && !navigation.notificationsOpen && LocalAppSettings.current.notificationBanners) {
+                if (navigation.projected && !phoneVisible && callError != null) HostNotice(stringResource(checkNotNull(callError)), calls::dismissError,
+                    Modifier.align(Alignment.TopCenter).padding(start = 108.dp, end = 24.dp, top = 16.dp).widthIn(max = 680.dp))
+                if (navigation.projected && !navigation.notificationsOpen && !phoneVisible && currentCalls.isEmpty() && appearance.notificationBanners) {
                     CarNotificationBanner(notifications, { navigation.notificationsOpen = true },
                         Modifier.align(Alignment.TopCenter).padding(start = if (lyricsVisible) 24.dp else 108.dp, end = 24.dp, top = 16.dp))
                 }
                 if (navigation.realCar && navigation.projected && selectedHost?.navigating != true && !mapVisible &&
-                    !navigation.notificationsOpen && LocalAppSettings.current.phoneNavigation) {
+                    !navigation.notificationsOpen && !phoneVisible && appearance.phoneNavigation) {
                     phoneNavigation?.let { turn ->
                         GlassSurface(Modifier.align(Alignment.TopEnd).padding(top = 68.dp, end = 16.dp).widthIn(max = 280.dp)) {
                             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -386,13 +527,14 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
                         }
                     }
                 }
-                val call = activeCalls.firstOrNull()
-                if (navigation.realCar && navigation.projected && call != null && navigation.tool != CarTool.CALLS) {
-                    var dismissed by remember(call.id, call.ringing) { mutableStateOf(false) }
-                    if (!dismissed) Box(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp).widthIn(max = 440.dp).fillMaxWidth()) {
-                        ActiveCallCard(call, app.calls, Modifier.fillMaxWidth().padding(end = 44.dp))
-                        GlassIconButton(CarSymbol.Close, stringResource(R.string.cancel), { dismissed = true }, Modifier.align(Alignment.TopEnd))
-                    }
+                if (navigation.playerOptions && showPlayerOptions) {
+                    val dismiss = { navigation.playerOptions = false }
+                    MediaPlayerOptions(optionsTrack,
+                        openQueue = if (queueTrack != null) ({ dismiss(); navigation.queue = true }) else null,
+                        openLibrary = playerLibrary?.let { { dismiss(); workspace.open(it) } },
+                        setSpeed = if (adjustableSpeed) ({ speed -> hostedPlayer?.mediaSpeed(speed)
+                            ?: libraryPlayer?.setSpeed(speed) ?: media.setSpeed(speed, optionsTrack?.packageName) }) else null,
+                        dismiss = dismiss)
                 }
             }
         }
@@ -428,36 +570,46 @@ private fun CarLauncherContent(spec: ScreenSpec, apps: List<CarApp>, navigation:
 @Composable
 private fun CarSidebar(navigation: CarNavigation, count: Int, openMap: () -> Unit, openAudio: () -> Unit, dense: Boolean, modifier: Modifier,
     split: Boolean, toggleSplit: (() -> Unit)?, mapPackage: String?, audioPackage: String?) {
-    GlassSurface(modifier, RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp),
-        opacity = if (dense) .88f else .72f, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+    GlassSurface(modifier, CarPanelShape,
+        opacity = if (dense) .64f else .54f, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val compact = maxHeight < 420.dp
-            val buttonSize = if (compact) 48.dp else 56.dp
-            val spacing = if (compact) 4.dp else 8.dp
-            Column(Modifier.fillMaxSize().padding(vertical = if (compact) 8.dp else 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                CarSidebarStatus(compact)
+            val compact = maxHeight < 480.dp
+            val short = maxHeight < 360.dp
+            val buttonSize = when {
+                maxHeight < 280.dp -> 40.dp
+                compact -> 48.dp
+                else -> 56.dp
+            }
+            val spacing = if (short) 2.dp else if (compact) 4.dp else 8.dp
+            val pageControls = !navigation.notificationsOpen && !navigation.phoneOpen && navigation.tool == null
+            Column(Modifier.fillMaxSize().padding(vertical = if (short) 4.dp else if (compact) 8.dp else 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                if (!short) CarSidebarStatus(compact)
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(spacing)) {
-                        CarRailButton(CarSymbol.Home, stringResource(R.string.home), navigation::home,
-                             selected = navigation.selected == null && !navigation.player && !navigation.notificationsOpen && !navigation.dashboard && navigation.tool == null, size = buttonSize)
                         CarRailButton(CarSymbol.Navigation, stringResource(R.string.navigation), openMap,
-                            selected = (navigation.dashboard || navigation.selected?.kind == AppKind.MAP && !navigation.player) && !navigation.notificationsOpen,
-                            size = buttonSize, packageName = mapPackage)
+                             selected = pageControls && (navigation.dashboard || navigation.selected?.kind == AppKind.MAP && !navigation.player),
+                             size = buttonSize, packageName = mapPackage)
                         CarRailButton(CarSymbol.Music, stringResource(R.string.media_apps), openAudio,
-                             selected = (navigation.player || navigation.selected?.kind in setOf(AppKind.AUDIO, AppKind.TEMPLATED_MEDIA)) &&
-                                 !navigation.notificationsOpen && !navigation.dashboard,
-                            size = buttonSize, packageName = audioPackage)
+                              selected = pageControls && !navigation.dashboard &&
+                                  (navigation.player || navigation.selected?.kind in setOf(AppKind.AUDIO, AppKind.TEMPLATED_MEDIA)),
+                             size = buttonSize, packageName = audioPackage)
+                        CarRailButton(CarSymbol.Phone, stringResource(R.string.phone), navigation::phone,
+                            selected = navigation.phoneOpen && !navigation.notificationsOpen, size = buttonSize)
                     }
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(spacing)) {
                     Box {
                         CarRailButton(CarSymbol.Bell, stringResource(R.string.notification_count, count),
-                            { navigation.notificationsOpen = !navigation.notificationsOpen }, selected = navigation.notificationsOpen, size = buttonSize)
+                             { navigation.phoneOpen = false; navigation.notificationsOpen = !navigation.notificationsOpen },
+                             selected = navigation.notificationsOpen, size = buttonSize)
                         if (count > 0) Box(Modifier.align(Alignment.TopEnd).padding(4.dp).size(7.dp)
                             .background(MaterialTheme.colorScheme.tertiary, CircleShape))
                     }
                     if (toggleSplit != null) CarRailButton(if (split) CarSymbol.Fullscreen else CarSymbol.SplitScreen,
                         stringResource(if (split) R.string.fullscreen_view else R.string.split_screen), toggleSplit, selected = split, size = buttonSize)
+                    CarRailButton(CarSymbol.Home, stringResource(R.string.home), navigation::home,
+                         selected = pageControls && navigation.selected == null && !navigation.player && !navigation.dashboard, size = buttonSize)
                 }
             }
         }
@@ -466,19 +618,15 @@ private fun CarSidebar(navigation: CarNavigation, count: Int, openMap: () -> Uni
 
 @Composable
 private fun CarRailButton(symbol: CarSymbol, label: String, click: () -> Unit, selected: Boolean, size: Dp, packageName: String? = null) {
-    NavigationRailItem(selected = selected, onClick = click,
-        modifier = Modifier.size(size).semantics { contentDescription = label },
-        icon = {
-            if (packageName != null) PackageIcon(packageName, Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)), unmasked = true)
-            else CarGlyph(symbol, Modifier.size(28.dp), LocalContentColor.current)
-        },
-        colors = NavigationRailItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
-            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant))
+    GlassSurface(Modifier.size(size).semantics { contentDescription = label; this.selected = selected },
+        CarAppIconShape, selected = selected, onClick = click, opacity = 0f) {
+        if (packageName != null) PackageIcon(packageName, Modifier.size(size - 8.dp).align(Alignment.Center))
+        else CarGlyph(symbol, Modifier.size(28.dp).align(Alignment.Center), LocalContentColor.current)
+    }
 }
 
 @Composable
-private fun MediaFooter(track: NowPlaying?, browser: MediaLibrary?, open: () -> Unit, control: (Long) -> Boolean, modifier: Modifier, opacity: Float) {
+private fun MediaFooter(browser: MediaLibrary?, modifier: Modifier, content: @Composable () -> Unit) {
     val page = browser?.page
     val paging = page != null && ((page.folder?.page ?: 0) > 0 || page.more)
     Row(modifier.widthIn(max = if (paging) 620.dp else 440.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -486,8 +634,7 @@ private fun MediaFooter(track: NowPlaying?, browser: MediaLibrary?, open: () -> 
         if (paging) GlassIconButton(CarSymbol.PagePrevious, stringResource(R.string.previous_page), { browser.changePage(-1) },
             enabled = !page.loading && (page.folder?.page ?: 0) > 0)
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            if (track != null) MiniPlayer(track, open, control, Modifier.fillMaxWidth(), opacity)
-            else Text(stringResource(R.string.media_page, (page?.folder?.page ?: 0) + 1), style = MaterialTheme.typography.titleMedium)
+            content()
         }
         if (paging) GlassIconButton(CarSymbol.PageNext, stringResource(R.string.next_page), { browser.changePage(1) },
             enabled = !page.loading && page.more)
@@ -520,20 +667,27 @@ private fun MiniPlayer(track: NowPlaying, open: () -> Unit, control: (Long) -> B
 }
 
 @Composable
-internal fun PackageIcon(packageName: String, modifier: Modifier = Modifier, unmasked: Boolean = false) {
+internal fun PackageIcon(packageName: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val icon by produceState<android.graphics.Bitmap?>(null, packageName, unmasked) {
+    val icon by produceState<android.graphics.Bitmap?>(null, packageName) {
         value = withContext(Dispatchers.IO) {
             try {
                 val drawable = context.packageManager.getApplicationIcon(packageName)
-                val image = if (unmasked && drawable is AdaptiveIconDrawable) LayerDrawable(arrayOf(drawable.background, drawable.foreground)) else drawable
-                image.toBitmap(if (unmasked) 192 else 128, if (unmasked) 192 else 128)
+                if (drawable is AdaptiveIconDrawable) {
+                    val bitmap = createBitmap(192, 192)
+                    val inset = (192 * AdaptiveIconDrawable.getExtraInsetFraction()).toInt()
+                    LayerDrawable(arrayOf(drawable.background, drawable.foreground)).apply {
+                        setBounds(-inset, -inset, 192 + inset, 192 + inset)
+                        draw(android.graphics.Canvas(bitmap))
+                    }
+                    bitmap
+                } else drawable.toBitmap(192, 192)
             }
             catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
         }
     }
-    if (icon != null) ArtworkImage(icon, if (unmasked) modifier else modifier.clip(RoundedCornerShape(18.dp)))
-    else Box(modifier.clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
+    if (icon != null) ArtworkImage(icon, modifier.clip(CarAppIconShape))
+    else Box(modifier.clip(CarAppIconShape).background(MaterialTheme.colorScheme.primary.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
         CarGlyph(CarSymbol.Veloce, Modifier.fillMaxSize(.6f), MaterialTheme.colorScheme.primary)
     }
 }

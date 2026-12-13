@@ -7,9 +7,11 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -27,8 +29,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import ch.broillet.veloce.R
 import kotlinx.coroutines.delay
@@ -55,7 +61,7 @@ internal fun PhonePrimaryButton(onClick: () -> Unit, enabled: Boolean = true, co
 
 @Composable
 internal fun SectionLabel(label: String, modifier: Modifier = Modifier) {
-    Text(label, modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+    Text(label, modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() },
         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
 }
 
@@ -67,40 +73,59 @@ internal fun PhonePanel(modifier: Modifier = Modifier, content: @Composable Colu
 }
 
 @Composable
-internal fun SymbolTile(symbol: CarSymbol, modifier: Modifier = Modifier, prominent: Boolean = false) {
-    Box(modifier.size(if (prominent) 72.dp else 48.dp)
+internal fun SymbolTile(symbol: CarSymbol, modifier: Modifier = Modifier, prominent: Boolean = false,
+    size: Dp = if (prominent) 72.dp else 48.dp) {
+    Box(modifier.size(size)
         .background(if (prominent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
-            RoundedCornerShape(if (prominent) 24.dp else 18.dp)), contentAlignment = Alignment.Center) {
-        CarGlyph(symbol, Modifier.size(if (prominent) 36.dp else 24.dp),
+            RoundedCornerShape(if (prominent) 24.dp else size * .375f)), contentAlignment = Alignment.Center) {
+        CarGlyph(symbol, Modifier.size(size / 2),
             if (prominent) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer)
     }
 }
 
 @Composable
 internal fun SettingsRow(title: String, description: String? = null, symbol: CarSymbol? = null,
-    onClick: (() -> Unit)? = null, enabled: Boolean = true, trailing: (@Composable () -> Unit)? = null) {
-    val content: @Composable () -> Unit = {
-        Row(Modifier.fillMaxWidth().heightIn(min = 80.dp).padding(horizontal = 20.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (symbol != null) SymbolTile(symbol)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .5f))
-                if (description != null) Text(description, style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else .5f))
+    onClick: (() -> Unit)? = null, enabled: Boolean = true, minHeight: Dp = 56.dp,
+    trailing: (@Composable () -> Unit)? = null) {
+    val action = if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier
+    SettingsRowLayout(title, description, action, symbol, enabled, minHeight) {
+        if (trailing != null) trailing()
+        else if (onClick != null) CarGlyph(CarSymbol.ChevronRight, Modifier.size(20.dp),
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else .5f))
+    }
+}
+
+@Composable
+internal fun SettingsToggle(title: String, detail: String?, checked: Boolean, change: (Boolean) -> Unit,
+    modifier: Modifier = Modifier, enabled: Boolean = true) {
+    SettingsRowLayout(title, detail, modifier.toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change),
+        enabled = enabled) {
+        Switch(checked, onCheckedChange = null, enabled = enabled)
+    }
+}
+
+@Composable
+private fun SettingsRowLayout(title: String, description: String?, modifier: Modifier, symbol: CarSymbol? = null,
+    enabled: Boolean = true, minHeight: Dp = 56.dp, trailing: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val opacity = if (enabled) 1f else .5f
+    val supportingColor = colors.onSurfaceVariant.copy(alpha = opacity)
+    Surface(shape = MaterialTheme.shapes.extraSmall, color = colors.surfaceContainerLow) {
+        Row(modifier.fillMaxWidth().heightIn(min = minHeight).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (symbol != null) SymbolTile(symbol, size = 36.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface.copy(alpha = opacity))
+                if (description != null) Text(description, style = MaterialTheme.typography.bodyMedium, color = supportingColor)
             }
-            if (trailing != null) trailing()
-            else if (onClick != null) CarGlyph(CarSymbol.ChevronRight, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            trailing()
         }
     }
-    if (onClick != null) Surface(onClick, enabled = enabled, shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow, content = content)
-    else Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerLow, content = content)
 }
 
 @Composable
 internal fun PanelDivider() {
-    HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.background)
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f))
 }
 
 @Composable
@@ -136,7 +161,7 @@ internal fun CabinIllustration(modifier: Modifier = Modifier) {
         Surface(modifier.fillMaxWidth().aspectRatio(1.9f).clearAndSetSemantics { contentDescription = label },
             shape = RoundedCornerShape(24.dp), color = colors.surfaceContainerLowest) {
             Row(Modifier.cabinBackground().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                GlassSurface(Modifier.width(44.dp).fillMaxHeight(), RoundedCornerShape(24.dp), opacity = .96f) {
+                GlassSurface(Modifier.width(44.dp).fillMaxHeight(), CarItemShape, opacity = .72f) {
                     Column(Modifier.fillMaxSize().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.SpaceBetween) {
                         CarGlyph(CarSymbol.Veloce, Modifier.size(22.dp), colors.primary)
@@ -147,7 +172,7 @@ internal fun CabinIllustration(modifier: Modifier = Modifier) {
                             style = MaterialTheme.typography.labelSmall.copy(letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified))
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(colors.surfaceContainer)) {
+                Box(Modifier.weight(1f).fillMaxHeight().clip(CarItemShape).background(colors.surfaceContainer)) {
                     Canvas(Modifier.fillMaxSize()) {
                         val columns = listOf(0f, .23f, .58f, .84f, 1f)
                         val rows = listOf(0f, .24f, .58f, .84f, 1f)
@@ -195,7 +220,7 @@ internal fun CabinIllustration(modifier: Modifier = Modifier) {
                     }
                 }
                 Column(Modifier.width(78.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassSurface(Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(20.dp)) {
+                    GlassSurface(Modifier.weight(1f).fillMaxWidth(), CarItemShape) {
                         CarGlyph(CarSymbol.Music, Modifier.align(Alignment.Center).size(30.dp), colors.primary)
                     }
                     GlassSurface(Modifier.fillMaxWidth().height(40.dp), CircleShape) {

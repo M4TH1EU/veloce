@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -75,7 +76,11 @@ internal fun PlaybackTimeline(track: NowPlaying, seekTo: (Long) -> Boolean, comp
                 dragged = null
             }, modifier = Modifier.fillMaxWidth().height(48.dp).semantics { contentDescription = label },
             colors = colors, interactionSource = interactions,
-            thumb = { SliderDefaults.Thumb(interactions, colors = colors, enabled = canSeek, thumbSize = DpSize(10.dp, 36.dp)) },
+            thumb = {
+                Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) {
+                    SliderDefaults.Thumb(interactions, colors = colors, enabled = canSeek, thumbSize = DpSize(10.dp, 36.dp))
+                }
+            },
             track = { state -> WavySeekTrack({ state.value }, track.advancing && dragged == null) })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(playbackTime(displayed), style = timeStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)

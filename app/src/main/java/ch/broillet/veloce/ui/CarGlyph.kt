@@ -9,12 +9,14 @@ import androidx.compose.ui.res.painterResource
 import ch.broillet.veloce.R
 
 internal enum class CarSymbol(@param:DrawableRes val icon: Int) {
-    Phone(R.drawable.ic_rounded_phone),
     Home(R.drawable.ic_rounded_home),
     Navigation(R.drawable.ic_rounded_navigation),
     SplitScreen(R.drawable.ic_rounded_split_screen),
     Fullscreen(R.drawable.ic_rounded_fullscreen),
     Bell(R.drawable.ic_rounded_notifications),
+    Phone(R.drawable.ic_rounded_phone),
+    CallEnd(R.drawable.ic_rounded_call_end),
+    Minimize(R.drawable.ic_rounded_minimize),
     Car(R.drawable.ic_rounded_car),
     Connection(R.drawable.ic_rounded_usb),
     Wireless(R.drawable.ic_rounded_wifi_4),
@@ -44,6 +46,7 @@ internal enum class CarSymbol(@param:DrawableRes val icon: Int) {
     PageNext(R.drawable.ic_rounded_page_next),
     Shuffle(R.drawable.ic_rounded_shuffle),
     Library(R.drawable.ic_rounded_library),
+    More(R.drawable.ic_rounded_more),
     Lyrics(R.drawable.ic_rounded_lyrics),
     Music(R.drawable.ic_rounded_music),
     Veloce(R.drawable.ic_veloce_mark),

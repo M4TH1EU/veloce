@@ -9,6 +9,7 @@ import ch.broillet.veloce.notifications.CarNotifications
 import ch.broillet.veloce.lyrics.LyricsRepository
 import ch.broillet.veloce.settings.SettingsStore
 import ch.broillet.veloce.calls.PhoneCalls
+import ch.broillet.veloce.calls.CarCalls
 
 class VeloceApplication : Application() {
     val settings by lazy { SettingsStore(this) }
@@ -18,6 +19,7 @@ class VeloceApplication : Application() {
     val wirelessAuto by lazy { WirelessAuto(this, connections) }
     val lyrics by lazy { LyricsRepository(this) }
     internal val calls by lazy { PhoneCalls(this) }
+    internal val carCalls by lazy { CarCalls(this, calls, connections::log) }
     internal val places by lazy { ch.broillet.veloce.hosting.SavedPlaces(this) }
     internal val weather by lazy { ch.broillet.veloce.overview.Weather(this) }
     internal val wallpaper by lazy { ch.broillet.veloce.settings.CarWallpaper(this) }

@@ -26,7 +26,7 @@ import ch.broillet.veloce.R
 import ch.broillet.veloce.apps.CarApp
 
 @Composable
-internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () -> Unit, pager: PagerState,
+internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () -> Unit, phone: () -> Unit, pager: PagerState,
     pageCountChanged: (Int) -> Unit, modifier: Modifier, localHome: Boolean, openTool: (CarTool) -> Unit) {
     Column(modifier) {
         val tools = CarTool.entries.filter { it != CarTool.ALL_APPS || localHome }
@@ -40,7 +40,7 @@ internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () ->
             val cellHeight = (maxHeight - 12.dp * (rows - 1)) / rows
             val iconSize = minOf(96.dp, cellHeight - labelHeight - 8.dp).coerceAtLeast(32.dp)
             val capacity = columns * rows
-            val total = apps.size + tools.size + if (localHome) 0 else 1
+            val total = apps.size + 1 + tools.size + if (localHome) 0 else 1
             val count = (total + capacity - 1) / capacity
             SideEffect { pageCountChanged(count) }
             HorizontalPager(pager, Modifier.fillMaxSize(), pageSpacing = 24.dp) { page ->
@@ -55,18 +55,21 @@ internal fun CarAppPages(apps: List<CarApp>, open: (CarApp) -> Unit, exit: () ->
                                          val accent = LocalAppSettings.current.iconAccents[app.component.packageName]
                                          if (accent != null) Box(Modifier.fillMaxSize().background(paletteColors(accent, dark = true).primary, CircleShape))
                                          PackageIcon(app.component.packageName,
-                                             if (accent == null) Modifier.fillMaxSize() else Modifier.align(Alignment.Center).fillMaxSize(.78f), unmasked = true)
+                                             if (accent == null) Modifier.fillMaxSize() else Modifier.align(Alignment.Center).fillMaxSize(.78f))
                                     }
-                                    else {
-                                        val tool = tools.getOrNull(index - apps.size)
-                                        if (tool != null || !localHome && index == apps.size + tools.size) {
+                                    else if (index == apps.size) AppPageItem(stringResource(R.string.phone), phone, iconSize, labelLines) {
+                                        CarGlyph(CarSymbol.Phone, Modifier.size(iconSize * .5f).align(Alignment.Center),
+                                            MaterialTheme.colorScheme.onPrimaryContainer)
+                                    } else {
+                                        val tool = tools.getOrNull(index - apps.size - 1)
+                                        if (tool != null || !localHome && index == total - 1) {
                                             AppPageItem(stringResource(tool?.title ?: R.string.return_to_car),
                                                 { if (tool == null) exit() else openTool(tool) }, iconSize, labelLines) {
                                                 CarGlyph(tool?.icon ?: CarSymbol.Car, Modifier.size(iconSize * .5f).align(Alignment.Center),
                                                     MaterialTheme.colorScheme.onPrimaryContainer)
                                             }
                                         }
-                                     }
+                                    }
                                 }
                             }
                         }
@@ -99,7 +102,7 @@ private fun AppPageItem(label: String, open: () -> Unit, iconSize: Dp, labelLine
     Column(Modifier.fillMaxSize().onFocusChanged { focused = it.hasFocus }
         .clickable(interactions, indication = null, role = Role.Button, onClick = open),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
-        GlassSurface(Modifier.size(iconSize), CircleShape, selected = focused, interactionSource = interactions,
+        GlassSurface(Modifier.size(iconSize), CarAppIconShape, selected = focused, interactionSource = interactions,
             containerColor = MaterialTheme.colorScheme.primaryContainer, content = icon)
         Text(label, maxLines = labelLines, minLines = labelLines, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)

@@ -58,7 +58,6 @@ import ch.broillet.veloce.protocol.VideoFrames
 import ch.broillet.veloce.protocol.PhoneStatus
 import ch.broillet.veloce.ui.CarLauncher
 import ch.broillet.veloce.ui.CarNavigation
-import ch.broillet.veloce.ui.CarTool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +73,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import java.io.IOException
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.UUID
@@ -195,6 +195,7 @@ class ConnectionService : Service() {
         private var autoplayAttempted = false
         private var autoplayFocusRequested = false
         private var captureReady = false
+        private var callObserver: Closeable? = null
         @Volatile private var carBluetooth: String? = address
         private var autoplayWatch: Job? = null
         private var audioDeviceWatcher: AudioDeviceCallback? = null
@@ -245,6 +246,7 @@ class ConnectionService : Service() {
         suspend fun execute() {
             status(if (usbConnector != null) "Opening USB projection" else "Starting wireless projection")
             try {
+                callObserver = app.carCalls.observe()
                 wakeLock.acquire()
                 val tls = withContext(Dispatchers.IO) { app.connections.identity.tls() }
                 withContext(Dispatchers.IO) {
@@ -566,11 +568,7 @@ class ConnectionService : Service() {
         } }
 
         private fun callKey(code: Int) {
-            if (code == KeyEvent.KEYCODE_ENDCALL) app.calls.end()
-            else if (!app.calls.answer() && app.calls.active.value.isEmpty() && navigation.projected) {
-                navigation.home()
-                navigation.tool = CarTool.CALLS
-            }
+            navigation.callKey(code, app.carCalls) { navigation.mediaKey?.invoke(it) ?: app.media.key(it) }
         }
 
         override fun videoRefresh(mode: VideoMode) { scope.launch {
@@ -625,6 +623,8 @@ class ConnectionService : Service() {
             clusterJob?.cancel()
             clusterMapJob?.cancel()
             phoneJob?.cancel()
+            callObserver?.close()
+            callObserver = null
             clusterProjection.close()
             session?.close()
             runCatching { link?.close() }
@@ -646,7 +646,10 @@ class ConnectionService : Service() {
 
         private fun watchAutoplay() {
             if (!app.settings.state.value.autoplay) return
-            autoplayWatch = scope.launch { app.media.nowPlaying.collect { maybeAutoplay() } }
+            autoplayWatch = scope.launch {
+                combine(app.media.nowPlaying, app.carCalls.calls) { track, calls -> track to calls.isNotEmpty() }
+                    .distinctUntilChanged().collect { maybeAutoplay() }
+            }
             if (!app.connections.state.value.forwarding) {
                 val callback = object : AudioDeviceCallback() {
                     override fun onAudioDevicesAdded(devices: Array<out AudioDeviceInfo>) = maybeAutoplay()
@@ -658,15 +661,15 @@ class ConnectionService : Service() {
 
         private fun maybeAutoplay() {
             if (closed.get() || autoplayAttempted || !startedVideo || !app.settings.state.value.autoplay ||
-                app.calls.active.value.isNotEmpty()) return
-            val active = app.media.nowPlaying.value ?: return
-            if (active.playing) { autoplayAttempted = true; return }
+                app.calls.active.value.isNotEmpty() || app.carCalls.calls.value.isNotEmpty()) return
+            val active = app.media.nowPlaying.value
+            if (active?.playing == true) { autoplayAttempted = true; return }
             val playAction = android.media.session.PlaybackState.ACTION_PLAY
-            if (!active.supports(playAction)) return
+            val controlsPlayback = active?.supports(playAction) == true
             if (app.connections.state.value.forwarding) {
                 val sink = audioSink ?: return
                 if (!captureReady) return
-                if (!sink.readyForMedia) {
+                if (controlsPlayback && !sink.readyForMedia) {
                     if (!autoplayFocusRequested) {
                         autoplayFocusRequested = true
                         runCatching { sink.playing(true) }.onFailure { app.connections.log("Could not request audio focus for autoplay") }
@@ -675,7 +678,14 @@ class ConnectionService : Service() {
                 }
             } else if (!carIsMediaOutput()) return
             autoplayAttempted = true
-            if (!app.media.control(playAction, active.packageName) && autoplayFocusRequested) runCatching { audioSink?.playing(false) }
+            if (controlsPlayback && app.media.control(playAction, active?.packageName)) return
+            if (autoplayFocusRequested) {
+                autoplayFocusRequested = false
+                runCatching { audioSink?.playing(false) }
+            }
+            runCatching { app.media.resumeLast() }.onFailure {
+                app.connections.log("Could not resume Android’s last audio app: ${it.javaClass.simpleName}")
+            }
         }
 
         private fun carIsMediaOutput(): Boolean {

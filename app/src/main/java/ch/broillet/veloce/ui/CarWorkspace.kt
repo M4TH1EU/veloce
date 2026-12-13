@@ -37,6 +37,7 @@ class CarWorkspace(
         navigation.tool = null
         navigation.player = app.sessionOnly && app.kind == AppKind.AUDIO
         navigation.notificationsOpen = false
+        navigation.phoneOpen = false
         navigation.lyrics = false
         navigation.dashboard = canSplit && app.kind == AppKind.MAP && splitScreen
         updateVisibility()
@@ -53,12 +54,13 @@ class CarWorkspace(
                     opened.close()
                     navigation.dashboard = false
                     if (navigation.selected?.component == app.component) {
-                        if (!navigation.player && !navigation.notificationsOpen) navigation.home()
+                        if (!navigation.player && !navigation.notificationsOpen && !navigation.phoneOpen && navigation.tool == null) navigation.home()
                         else navigation.selected = null
                     }
                 }
             }, log, navigation::home, onNavigationStarted = {
-                if (host === opened && navigation.selected?.component == app.component && !navigation.player && !navigation.notificationsOpen) setSplitLayout(false)
+                if (host === opened && navigation.selected?.component == app.component && !navigation.player &&
+                    !navigation.notificationsOpen && !navigation.phoneOpen && navigation.tool == null) setSplitLayout(false)
             }, vehicle = navigation.vehicle, carModel = navigation.carModel, onTurn = {
                 if (host === opened) {
                     navigation.clusterTurn.value = it
@@ -75,6 +77,7 @@ class CarWorkspace(
         check(!closed && canSplit && map.kind == AppKind.MAP)
         openHost(map)
         navigation.notificationsOpen = false
+        navigation.phoneOpen = false
         navigation.lyrics = false
         navigation.tool = null
         setSplitLayout(true)
@@ -82,7 +85,7 @@ class CarWorkspace(
     }
 
     fun updateVisibility() {
-        host?.setVisible(navigation.projected && !navigation.notificationsOpen && navigation.tool == null &&
+        host?.setVisible(navigation.projected && !navigation.notificationsOpen && !navigation.phoneOpen && navigation.tool == null &&
             (navigation.dashboard || (navigation.selected?.component == host?.app?.component && !navigation.player)))
     }
 
@@ -101,6 +104,7 @@ class CarWorkspace(
         library = null
         navigation.appBack = null
         navigation.mediaKey = null
+        navigation.phoneBack = null
         navigation.home()
     }
 }

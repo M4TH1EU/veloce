@@ -22,6 +22,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ch.broillet.veloce.R
@@ -36,19 +38,19 @@ import java.util.SimpleTimeZone
 
 @Composable
 internal fun MapOverviewContent(template: NavigationTemplate?, host: CarAppHost, modifier: Modifier,
-    insets: PaddingValues, mapScene: MapScene?) {
+    insets: PaddingValues, mapScene: MapScene?, bottomOverlay: androidx.compose.ui.unit.Dp) {
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val travel = template?.destinationTravelEstimate
     val showFooter = travel != null || host.navigating
     val showHeader = host.notice != null || template?.navigationInfo != null
     var headerHeight by remember { mutableStateOf(0.dp) }
-    var footerHeight by remember { mutableStateOf(68.dp) }
+    var footerHeight by remember { mutableStateOf(56.dp) }
     val area = PaddingValues(
         start = insets.calculateStartPadding(direction),
         top = insets.calculateTopPadding() + if (showHeader) headerHeight + 12.dp else 0.dp,
         end = insets.calculateEndPadding(direction),
-        bottom = insets.calculateBottomPadding() + if (showFooter) footerHeight + 12.dp else 0.dp,
+        bottom = insets.calculateBottomPadding() + bottomOverlay + if (showFooter) footerHeight + 12.dp else 0.dp,
     )
     Box(modifier) {
         if (mapScene == null) MapSurface(host, Modifier.fillMaxSize(), area, interactive = false)
@@ -58,7 +60,7 @@ internal fun MapOverviewContent(template: NavigationTemplate?, host: CarAppHost,
             mapScene.panStart = {}
             mapScene.panEnd = {}
         }
-        Box(Modifier.fillMaxSize().padding(insets)) {
+        Box(Modifier.fillMaxSize().padding(insets).padding(bottom = bottomOverlay)) {
             if (showHeader) Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()
                 .onSizeChanged { headerHeight = with(density) { it.height.toDp() } }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 host.notice?.let { HostNotice(it, host::dismissNotice, Modifier.fillMaxWidth()) }
@@ -73,7 +75,7 @@ internal fun MapOverviewContent(template: NavigationTemplate?, host: CarAppHost,
 @Composable
 private fun CompactDirections(template: NavigationTemplate, host: CarAppHost) {
     val info = template.navigationInfo ?: return
-    GlassSurface(Modifier.fillMaxWidth().keepMapGesturesOut(), RoundedCornerShape(20.dp), opacity = .98f) {
+    GlassSurface(Modifier.fillMaxWidth().keepMapGesturesOut(), RoundedCornerShape(20.dp), opacity = .8f) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             when (info) {
                 is RoutingInfo -> {
@@ -100,15 +102,18 @@ private fun CompactDirections(template: NavigationTemplate, host: CarAppHost) {
 @Composable
 private fun MapTripSummary(estimate: TravelEstimate?, navigating: Boolean, stop: () -> Unit, modifier: Modifier) {
     val arrival = arrivalTime(estimate)
+    val arrivalDescription = arrival?.let { stringResource(R.string.arrival_time, it) }.orEmpty()
     val remaining = estimate?.remainingTimeSeconds?.takeIf { it >= 0 }?.let { stringResource(R.string.remaining_minutes, (it + 59) / 60) }
-    val summary = listOfNotNull(remaining, estimate?.remainingDistance.distance().takeIf { it.isNotBlank() }, arrival).joinToString(" · ")
-    GlassSurface(modifier.keepMapGesturesOut(), RoundedCornerShape(20.dp), opacity = .96f) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+    val summary = listOfNotNull(remaining, estimate?.remainingDistance.distance().takeIf { it.isNotBlank() }).joinToString(" · ")
+    GlassSurface(modifier.keepMapGesturesOut(), RoundedCornerShape(20.dp), opacity = .8f) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(summary.ifBlank { stringResource(R.string.navigation) }, Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (navigating) GlassIconButton(CarSymbol.Close, stringResource(R.string.stop_navigation), stop, size = 60.dp, iconSize = 28.dp, opacity = 0f)
+            if (arrival != null) Text(arrival, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                modifier = Modifier.semantics { contentDescription = arrivalDescription })
+            if (navigating) GlassIconButton(CarSymbol.Close, stringResource(R.string.stop_navigation), stop, size = 48.dp, iconSize = 24.dp, opacity = 0f)
         }
     }
 }

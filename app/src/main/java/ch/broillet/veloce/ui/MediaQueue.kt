@@ -16,16 +16,16 @@ import ch.broillet.veloce.R
 import ch.broillet.veloce.media.NowPlaying
 import ch.broillet.veloce.media.QueueTrack
 
+internal val NowPlaying.hasUpcomingTracks: Boolean
+    get() = queue.indexOfFirst { it.id == currentQueueId } < queue.lastIndex
+
 @Composable
 internal fun MediaQueue(track: NowPlaying, jumpTo: (QueueTrack) -> Boolean, modifier: Modifier) {
     val active = track.queue.indexOfFirst { it.id == track.currentQueueId }
     val entries = track.queue.drop(active.coerceAtLeast(0))
     var failed by remember(track.packageName) { mutableStateOf(false) }
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Text(stringResource(R.string.up_next), style = MaterialTheme.typography.titleLarge)
-            if (failed) Text(stringResource(R.string.media_unavailable), color = MaterialTheme.colorScheme.error)
-        }
+        if (failed) item { Text(stringResource(R.string.media_unavailable), color = MaterialTheme.colorScheme.error) }
         items(entries) { item ->
             val current = item.id == track.currentQueueId
             GlassSurface(Modifier.fillMaxWidth(), selected = current,
@@ -35,7 +35,9 @@ internal fun MediaQueue(track: NowPlaying, jumpTo: (QueueTrack) -> Boolean, modi
                     if (current) CarGlyph(CarSymbol.Music, Modifier.size(24.dp), MaterialTheme.colorScheme.primary)
                     Column(Modifier.weight(1f)) {
                         Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        item.subtitle?.takeIf(String::isNotBlank)?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        val subtitle = if (current) stringResource(R.string.now_playing) else item.subtitle.orEmpty()
+                        if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

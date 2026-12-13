@@ -1,0 +1,43 @@
+<resources>
+    <string name="settings_connection_summary">USB, Wi-Fi and sound</string>
+    <string name="settings_appearance_summary">Themes, wallpaper and clock</string>
+    <string name="settings_display_summary">Resolution, layout and apps</string>
+    <string name="settings_navigation_summary">GPS, maps and guidance</string>
+    <string name="settings_calls_summary">Permissions and call history</string>
+    <string name="settings_media_summary">Alerts, playback and lyrics</string>
+    <string name="settings_today_summary">Weather and calendar</string>
+    <string name="settings_support_summary">Setup help and connection logs</string>
+
+    <string name="settings_usb">USB connection</string>
+    <string name="settings_usb_detail">Allow projection through a USB data cable.</string>
+    <string name="settings_wireless">Wireless connection</string>
+    <string name="settings_wireless_detail">Allow projection over Wi-Fi after Bluetooth pairing.</string>
+    <string name="settings_bluetooth_detail">Open Android settings to pair a car or change audio devices.</string>
+    <string name="settings_forward_audio_detail">Send supported media to the car over USB or Wi-Fi. Android asks to share audio.</string>
+    <string name="settings_bluetooth_audio_detail">Use the phone’s current audio output, such as a Bluetooth stereo.</string>
+    <string name="settings_phone_audio">Phone audio output</string>
+    <string name="settings_audio_output">Current audio output</string>
+    <string name="settings_advanced">Advanced</string>
+    <string name="settings_certificate_detail">Manage the certificate used to connect to your car.</string>
+
+    <string name="settings_theme_and_clock">Theme &amp; clock</string>
+    <string name="settings_car_backgrounds">Car backgrounds</string>
+    <string name="settings_layout">Screen &amp; layout</string>
+    <string name="settings_display_overrides_detail">Adjust picture quality, screen fit and touch. Reconnect to apply.</string>
+    <string name="settings_apps_and_preview">Apps &amp; preview</string>
+    <string name="settings_location">Location</string>
+    <string name="settings_maps_and_guidance">Maps &amp; guidance</string>
+    <string name="settings_call_access">Call access</string>
+    <string name="settings_open_phone">Open phone app</string>
+    <string name="settings_android_permissions_detail">Review or change access in Android Settings.</string>
+    <string name="settings_call_history_access">Allow call history access</string>
+    <string name="settings_call_history_detail">Show recent and missed calls in the car.</string>
+    <string name="settings_notification_access_on">Allowed. Show notifications and control playing media in the car.</string>
+    <string name="settings_notice_filters_detail">Choose which kinds of notifications appear in the car.</string>
+    <string name="settings_playback">Playback</string>
+    <string name="settings_weather_and_calendar">Weather &amp; calendar</string>
+    <string name="settings_setup">Setup</string>
+    <string name="settings_setup_help_detail">Get help with USB, wireless pairing and media access.</string>
+    <string name="settings_review_setup_detail">Go through the setup screens again.</string>
+    <string name="settings_diagnostics">Diagnostics</string>
+</resources>

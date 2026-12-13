@@ -1,0 +1,37 @@
+<resources>
+    <string name="phone">Téléphone</string>
+    <string name="phone_calls">Appels et contacts</string>
+    <string name="phone_calls_detail">L’accès aux notifications affiche les informations sur les appelants et les applications compatibles. Le son des appels passe par Bluetooth.</string>
+    <string name="app_permissions">Autorisations de l’application Android</string>
+    <string name="call_permission_status">Téléphone : %1$s · Contacts : %2$s</string>
+    <string name="access_granted">autorisé</string>
+    <string name="access_missing">non autorisé</string>
+    <string name="call_permissions_needed">Autorisez l’accès au téléphone dans les réglages de Veloce sur votre téléphone.</string>
+    <string name="contacts_permissions_needed">Autorisez l’accès aux contacts dans les réglages de Veloce sur votre téléphone.</string>
+    <string name="call_action_failed">Cette action a échoué. Poursuivez sur votre téléphone.</string>
+    <string name="call_unlock_required">Déverrouillez votre téléphone pour effectuer cette action.</string>
+    <string name="contacts">Contacts</string>
+    <string name="favorites">Favoris</string>
+    <string name="keypad">Clavier</string>
+    <string name="contact_alphabet">A–Z</string>
+    <string name="pick_contact_letter">Aller à une lettre</string>
+    <string name="contacts_empty">Aucun contact avec un numéro de téléphone</string>
+    <string name="no_matching_contacts">Aucun contact correspondant</string>
+    <string name="clear_search">Effacer la recherche</string>
+    <string name="favorites_empty">Vos contacts favoris apparaîtront ici</string>
+    <string name="contacts_failed">Impossible de lire les contacts. Vérifiez les autorisations sur votre téléphone.</string>
+    <string name="call_number">Appeler %1$s</string>
+    <string name="confirm_call">Appeler %1$s ?</string>
+    <string name="start_call">Appeler</string>
+    <string name="enter_number">Saisir un numéro de téléphone</string>
+    <string name="answer_call">Répondre</string>
+    <string name="answer_video_call">Répondre à l’appel vidéo</string>
+    <string name="decline_call">Refuser</string>
+    <string name="end_call">Raccrocher</string>
+    <string name="ongoing_call">Appel ou numérotation en cours</string>
+    <string name="connected_call">En communication</string>
+    <string name="call_status">Appel</string>
+    <string name="call_controls_unavailable">Cette application ne propose pas de commandes d’appel pour la voiture. Poursuivez sur votre téléphone.</string>
+    <string name="minimize_call">Réduire l’appel</string>
+    <string name="expand_call">Afficher l’appel en plein écran</string>
+</resources>

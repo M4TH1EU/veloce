@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import ch.broillet.veloce.R
 import ch.broillet.veloce.ui.CarSearchField
 import ch.broillet.veloce.ui.CarSymbol
@@ -53,6 +54,6 @@ internal fun RowScope.HostedSearch(template: SearchTemplate, host: CarAppHost) {
     CarSearchField(query, { value ->
         query = value
         host.event { template.searchCallbackDelegate.sendSearchTextChanged(value, it) }
-    }, template.searchHint ?: stringResource(R.string.search), search, Modifier.weight(1f))
-    GlassIconButton(CarSymbol.Search, stringResource(R.string.search), { search(query) })
+    }, template.searchHint ?: stringResource(R.string.search), search, Modifier.weight(1f), size = 56.dp)
+    if (query.isNotBlank()) GlassIconButton(CarSymbol.Search, stringResource(R.string.search), { search(query) }, size = 56.dp)
 }

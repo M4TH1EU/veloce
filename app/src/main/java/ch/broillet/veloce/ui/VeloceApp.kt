@@ -31,6 +31,7 @@ fun VeloceApp(model: HomeModel, connectUsb: () -> Unit, connectWireless: () -> U
     configureAutoConnect: () -> Unit) {
     val settings = LocalAppSettings.current
     var page by rememberSaveable { mutableStateOf(PhonePage.HOME) }
+    var settingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
     var previewReturn by rememberSaveable { mutableStateOf(PhonePage.HOME) }
     var setup by rememberSaveable { mutableStateOf(false) }
     var mediaAccess by remember { mutableStateOf(model.media.hasAccess()) }
@@ -46,7 +47,13 @@ fun VeloceApp(model: HomeModel, connectUsb: () -> Unit, connectWireless: () -> U
         mediaAccess = model.media.hasAccess()
         model.refreshLyricsCache()
     }
-    BackHandler(!onboarding && page != PhonePage.HOME) { page = if (page == PhonePage.PREVIEW) previewReturn else PhonePage.HOME }
+    BackHandler(!onboarding && page != PhonePage.HOME) {
+        when {
+            page == PhonePage.PREVIEW -> page = previewReturn
+            settingsSection != null -> settingsSection = null
+            else -> page = PhonePage.HOME
+        }
+    }
 
     Box(Modifier.fillMaxSize().cabinBackground()) {
         Scaffold(containerColor = androidx.compose.ui.graphics.Color.Transparent,
@@ -56,7 +63,10 @@ fun VeloceApp(model: HomeModel, connectUsb: () -> Unit, connectWireless: () -> U
                 if (!onboarding && page != PhonePage.PREVIEW) NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp) {
                     listOf(PhonePage.HOME to R.string.drive, PhonePage.SETTINGS to R.string.settings).forEach { (destination, label) ->
-                        NavigationBarItem(selected = page == destination, onClick = { page = destination },
+                        NavigationBarItem(selected = page == destination, onClick = {
+                            if (page == PhonePage.SETTINGS && destination == PhonePage.SETTINGS) settingsSection = null
+                            page = destination
+                        },
                             icon = { CarGlyph(if (destination == PhonePage.HOME) CarSymbol.Car else CarSymbol.Settings,
                                 Modifier.size(24.dp), if (page == destination) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant) },
                             label = { Text(stringResource(label)) },
@@ -76,9 +86,9 @@ fun VeloceApp(model: HomeModel, connectUsb: () -> Unit, connectWireless: () -> U
                     stateHolder.SaveableStateProvider(destination) {
                         val contentModifier = Modifier.widthIn(max = 680.dp).fillMaxSize()
                         if (destination == PhonePage.HOME.name) PhoneHome(model, mediaAccess, connectUsb, connectWireless,
-                            openMediaAccess, enableAudio, openBluetooth, { previewReturn = PhonePage.HOME; page = PhonePage.PREVIEW }, { page = PhonePage.SETTINGS },
-                            { setup = true }, contentModifier)
-                        else PhoneSettings(model, mediaAccess, openMediaAccess, openBluetooth, configureAutoConnect,
+                            openMediaAccess, enableAudio, openBluetooth, { previewReturn = PhonePage.HOME; page = PhonePage.PREVIEW },
+                            { settingsSection = null; page = PhonePage.SETTINGS }, { setup = true }, contentModifier)
+                        else PhoneSettings(model, settingsSection, { settingsSection = it }, mediaAccess, openMediaAccess, openBluetooth, configureAutoConnect,
                             shareDiagnostics, { previewReturn = PhonePage.SETTINGS; page = PhonePage.PREVIEW }, { setup = true },
                             { message -> scope.launch { snackbar.showSnackbar(message) } }, contentModifier)
                     }

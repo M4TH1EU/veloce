@@ -3,7 +3,7 @@
 
 An independent Android car-projection client for Android 12+, without Google Play
 services or root. USB and wireless connections share a launcher, AndroidX car-app
-host, media browser, and playback-audio forwarding.
+host, media browser, phone controls, and playback-audio forwarding.
 
 Veloce is experimental, not an official Android Auto client or a fully conformant
 Car App Library host. Compatibility depends on the phone, head unit, and apps.
@@ -59,9 +59,10 @@ veloce.keyPassword=YOUR_KEY_PASSWORD
   location permission. Day and night mode can follow the car when it sends that signal.
 - **Car display** also has resolution, density, touch, and fit overrides. Projection
   geometry changes take effect when you reconnect.
-- **Phone** uses Android Telecom and the car’s Bluetooth audio. To answer or make
-  calls from Veloce, choose it as Android’s default phone app. Contacts and call
-  history have separate permissions.
+- **Phone** offers contacts, favorites, a keypad, and a call screen that can minimize
+  into the launcher’s bottom pill. Grant phone permissions for carrier calling and
+  notification access for compatible VoIP apps. Choosing Veloce as Android’s default
+  phone app adds richer in-call controls and optional call history. See [Call support](docs/CALLS.md).
 - **Saved places** accepts places from car apps that provide coordinates. Hosted
   navigation can send turns to a supported instrument cluster. Cluster maps are an
   opt-in feature that needs a compatible head unit and a navigation app that declares

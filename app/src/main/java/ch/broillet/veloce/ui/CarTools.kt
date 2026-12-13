@@ -28,7 +28,6 @@ import android.content.Intent
 internal fun CarTools(tool: CarTool, navigation: CarNavigation, app: VeloceApplication, modifier: Modifier,
     maps: List<CarApp>, go: (CarApp, SavedPlace) -> Unit) {
     when (tool) {
-        CarTool.CALLS -> CallPanel(app.calls, modifier)
         CarTool.PLACES -> SavedPlacesPage(app, maps, go, modifier)
         CarTool.TODAY -> DayOverview(app, modifier)
         CarTool.ALL_APPS -> if (navigation.localHome) AndroidAppDrawer(modifier)
@@ -51,7 +50,8 @@ internal fun CarTools(tool: CarTool, navigation: CarNavigation, app: VeloceAppli
             item {
                 GlassSurface {
                     SettingsToggle(stringResource(R.string.notification_banners), stringResource(R.string.notification_banners_detail),
-                        LocalAppSettings.current.notificationBanners, { checked -> app.settings.update { it.copy(notificationBanners = checked) } })
+                        LocalAppSettings.current.notificationBanners, { checked -> app.settings.update { it.copy(notificationBanners = checked) } },
+                        modifier = Modifier.heightIn(min = 80.dp))
                 }
             }
         }
@@ -96,7 +96,7 @@ private fun SavedPlacesPage(app: VeloceApplication, maps: List<CarApp>, go: (Car
             val title = if (place.slot == PlaceSlot.CUSTOM) place.label.ifBlank { stringResource(R.string.place_custom) }
                 else stringResource(place.slot.label())
             GlassSurface(Modifier.fillMaxWidth(), onClick = { destination = place }) {
-                SettingsRow(title, place.label.takeIf { it != title && it.isNotBlank() }, CarSymbol.Navigation, trailing = {
+                SettingsRow(title, place.label.takeIf { it != title && it.isNotBlank() }, CarSymbol.Navigation, minHeight = 80.dp, trailing = {
                     GlassIconButton(CarSymbol.Close, stringResource(R.string.remove_place), { remove = place }, opacity = 0f)
                 })
             }
@@ -108,7 +108,7 @@ private fun SavedPlacesPage(app: VeloceApplication, maps: List<CarApp>, go: (Car
                 LazyColumn(Modifier.heightIn(max = 320.dp).padding(12.dp)) {
                     item { Text(stringResource(if (maps.isEmpty()) R.string.no_navigation_apps else R.string.choose_place_app), Modifier.padding(12.dp)) }
                     items(maps, key = { it.component.flattenToString() }) { map ->
-                        SettingsRow(map.label, onClick = { destination = null; go(map, place) })
+                        SettingsRow(map.label, onClick = { destination = null; go(map, place) }, minHeight = 80.dp)
                     }
                 }
             }

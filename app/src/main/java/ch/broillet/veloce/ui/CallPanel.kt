@@ -1,6 +1,7 @@
 package ch.broillet.veloce.ui
 
 import android.Manifest
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -30,7 +31,7 @@ private enum class DialPage(val label: Int) {
 }
 
 @Composable
-internal fun CallPanel(calls: PhoneCalls, modifier: Modifier, phone: Boolean = false, initialNumber: String = "") {
+internal fun CallPanel(calls: PhoneCalls, modifier: Modifier, initialNumber: String, permissionsChanged: () -> Unit) {
     val active by calls.active.collectAsStateWithLifecycle()
     val favorites by calls.favorites.collectAsStateWithLifecycle()
     var page by rememberSaveable { mutableStateOf(DialPage.KEYPAD) }
@@ -38,28 +39,27 @@ internal fun CallPanel(calls: PhoneCalls, modifier: Modifier, phone: Boolean = f
     var query by rememberSaveable { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
     var permissionRevision by remember { mutableIntStateOf(0) }
-    val permissionRequest: ((String) -> Unit)? = if (phone) {
-        val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionRevision++ }
-        val role = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { permissionRevision++ }
-        if (!calls.hasRole && active.isEmpty()) {
-            Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                PhoneHeader(stringResource(R.string.calls), stringResource(R.string.call_role_detail))
-                Button(onClick = { role.launch(calls.roleIntent()) }, enabled = calls.canRequestRole) { Text(stringResource(R.string.call_enable)) }
-            }
-            return
-        }
-        { permission -> request.launch(if (permission == Manifest.permission.CALL_PHONE)
-            arrayOf(permission, Manifest.permission.POST_NOTIFICATIONS) else arrayOf(permission)) }
-    } else null
-    if (!phone && !calls.hasRole && active.isEmpty()) {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(stringResource(R.string.call_setup_phone), style = MaterialTheme.typography.titleLarge)
-            Text(stringResource(R.string.call_role_detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permissionRevision++
+        permissionsChanged()
+    }
+    val role = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        permissionRevision++
+        permissionsChanged()
+    }
+    fun requestPermission(permission: String) {
+        request.launch(if (permission == Manifest.permission.CALL_PHONE && Build.VERSION.SDK_INT >= 33)
+            arrayOf(permission, Manifest.permission.POST_NOTIFICATIONS) else arrayOf(permission))
+    }
+    if (!calls.hasRole && active.isEmpty()) {
+        Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            PhoneHeader(stringResource(R.string.calls), stringResource(R.string.call_role_detail))
+            Button(onClick = { role.launch(calls.roleIntent()) }, enabled = calls.canRequestRole) { Text(stringResource(R.string.call_enable)) }
         }
         return
     }
     val current = active.firstOrNull()
-    if (phone && current != null) {
+    if (current != null) {
         var keypad by remember(current.id) { mutableStateOf(false) }
         Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PhoneHeader(stringResource(R.string.calls), "")
@@ -81,14 +81,13 @@ internal fun CallPanel(calls: PhoneCalls, modifier: Modifier, phone: Boolean = f
         }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (phone) {
-            val revision = permissionRevision
-            PhoneHeader(stringResource(R.string.calls), stringResource(R.string.call_role_enabled))
-            if (remember(revision) { !calls.allowed(Manifest.permission.POST_NOTIFICATIONS) || !calls.allowed(Manifest.permission.CALL_PHONE) }) {
-                TextButton(onClick = { permissionRequest?.invoke(Manifest.permission.CALL_PHONE) }) { Text(stringResource(R.string.call_permissions)) }
-            }
+        PhoneHeader(stringResource(R.string.calls), stringResource(R.string.call_role_enabled))
+        if (remember(permissionRevision) {
+            !calls.allowed(Manifest.permission.CALL_PHONE) ||
+                (Build.VERSION.SDK_INT >= 33 && !calls.allowed(Manifest.permission.POST_NOTIFICATIONS))
+        }) {
+            TextButton(onClick = { requestPermission(Manifest.permission.CALL_PHONE) }) { Text(stringResource(R.string.call_permissions)) }
         }
-        if (current != null) ActiveCallCard(current, calls, Modifier.fillMaxWidth())
         SecondaryScrollableTabRow(selectedTabIndex = page.ordinal, edgePadding = 0.dp, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
             DialPage.entries.forEach { value ->
                 Tab(selected = page == value, onClick = { page = value }, text = { Text(stringResource(value.label), maxLines = 1) })
@@ -97,15 +96,15 @@ internal fun CallPanel(calls: PhoneCalls, modifier: Modifier, phone: Boolean = f
         if (failed) Text(stringResource(R.string.call_failed), color = MaterialTheme.colorScheme.error)
         if (page == DialPage.KEYPAD) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (current == null) Row(Modifier.fillMaxWidth().widthIn(max = 440.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().widthIn(max = 440.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(number, Modifier.weight(1f).padding(8.dp), style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     GlassIconButton(CarSymbol.Backspace, stringResource(R.string.keyboard_delete), { number = number.dropLast(1) }, enabled = number.isNotEmpty())
                 }
-                DialPad { digit -> if (current != null) calls.tone(current.id, digit) else number = (number + digit).take(64) }
-                if (current == null) Button(onClick = {
+                DialPad { digit -> number = (number + digit).take(64) }
+                Button(onClick = {
                     if (!calls.dial(number)) {
                         failed = true
-                        if (!calls.allowed(Manifest.permission.CALL_PHONE)) permissionRequest?.invoke(Manifest.permission.CALL_PHONE)
+                        if (!calls.allowed(Manifest.permission.CALL_PHONE)) requestPermission(Manifest.permission.CALL_PHONE)
                     }
                 }, enabled = number.isNotBlank(), modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.call_dial)) }
             }
@@ -117,11 +116,10 @@ internal fun CallPanel(calls: PhoneCalls, modifier: Modifier, phone: Boolean = f
             }
             if (permission != null && !calls.allowed(permission)) {
                 Text(stringResource(R.string.call_permission_detail))
-                if (permissionRequest != null) FilledTonalButton(onClick = { permissionRequest(permission) }) { Text(stringResource(R.string.enable_access)) }
+                FilledTonalButton(onClick = { requestPermission(permission) }) { Text(stringResource(R.string.enable_access)) }
             } else {
                 if (contacts) {
-                    if (phone) OutlinedTextField(query, { query = it.take(200) }, singleLine = true, label = { Text(stringResource(R.string.search)) })
-                    else CarSearchField(query, { query = it.take(200) }, stringResource(R.string.search), { query = it.take(200) }, Modifier.fillMaxWidth())
+                    OutlinedTextField(query, { query = it.take(200) }, singleLine = true, label = { Text(stringResource(R.string.search)) })
                 }
                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entries.isEmpty()) item { Text(stringResource(R.string.call_empty), Modifier.padding(12.dp)) }
@@ -142,7 +140,7 @@ internal fun CallPanel(calls: PhoneCalls, modifier: Modifier, phone: Boolean = f
 }
 
 @Composable
-private fun DialPad(digit: (Char) -> Unit) {
+internal fun DialPad(digit: (Char) -> Unit) {
     Column(Modifier.widthIn(max = 440.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf("123", "456", "789", "*0#").forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -157,7 +155,7 @@ private fun DialPad(digit: (Char) -> Unit) {
 }
 
 @Composable
-internal fun ActiveCallCard(call: CallView, calls: PhoneCalls, modifier: Modifier) {
+private fun ActiveCallCard(call: CallView, calls: PhoneCalls, modifier: Modifier) {
     val muted by calls.muted.collectAsStateWithLifecycle()
     val bluetooth by calls.bluetooth.collectAsStateWithLifecycle()
     val hasBluetooth by calls.hasBluetooth.collectAsStateWithLifecycle()

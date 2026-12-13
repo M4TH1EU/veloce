@@ -35,7 +35,7 @@ internal fun LyricsContent(track: NowPlaying?, repository: LyricsRepository, con
         val state by produceState(LyricsState(), repository, query, revision) {
             repository.lyrics(query, refresh = revision > 0).collect { value = it }
         }
-        Column(modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier.fillMaxSize().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val document = state.document
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 when {
@@ -59,8 +59,7 @@ internal fun LyricsContent(track: NowPlaying?, repository: LyricsRepository, con
                     PlaybackControls(track, { control(it) }, size = 68.dp, playSize = 72.dp)
                 }
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-                    if (state.loading && document != null) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    CarRefreshButton({ revision++ }, enabled = !state.loading)
+                    CarRefreshButton({ revision++ }, loading = state.loading)
                 }
             }
         }
